@@ -38,7 +38,7 @@ en el proyecto (`cd $REPO; & $BASE\KIT_DevSecOps\dso.cmd`). Revísalo: de él de
 
 ## 1. PDF a biblioteca (una vez por documento, sirve para cualquier proyecto)
 
-**Ya hay 11 bibliotecas** en `libraries\` (ver `python convert.py list`), sin el paso `enrich`: para ellas salta directo a
+`python convert.py list` muestra las bibliotecas de `libraries\` (no se suben a git; pásalas con `bundle.py`). Si ya están convertidas pero sin el paso `enrich`, salta directo a
 *Completar "¿es verificable en código?"*. Sin ese paso, todo queda como evidencia manual. `build` no sobrescribe una
 carpeta existente: usa un nombre nuevo si cambia la norma.
 
@@ -79,7 +79,7 @@ python $KIT\scripts\standards.py seal ecu-lopdp        # solo después de revisa
 python $KIT\scripts\standards.py packs
 ```
 
-Ya instalados: `pci-sss` y `pci-sslc`. ASVS viene dentro del kit: no se convierte.
+Los paquetes instalados no se suben a git. ASVS viene dentro del kit: no se convierte.
 
 ## 3. Alineación al proyecto (qué aplica)
 
