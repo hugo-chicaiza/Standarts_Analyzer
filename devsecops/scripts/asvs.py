@@ -439,7 +439,9 @@ def cmd_score(root: Path):
         except ValueError:
             continue
         for v in d.get("verdicts", []) if isinstance(d, dict) else []:
-            if isinstance(v, dict) and v.get("id") in expected:
+            # a crossed id is decided only by the cross: no other part may override it
+            owner = expected.get(v.get("id"), "") if isinstance(v, dict) else ""
+            if owner and (p.stem == owner or not owner.endswith("-cross")):
                 raw[v["id"]] = (v, p.stem)
     for i, part in expected.items():
         v, src = raw.get(i, ({}, part))

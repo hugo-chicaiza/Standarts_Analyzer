@@ -318,6 +318,12 @@ Regla del kit: **se verifica una vez en el código y el cumplimiento entre marco
 
 ---
 
+### Cruce entre estándares
+
+Si existe `.devsecops/standards/cross.json` (lo genera `Standar_align/cross.py build --project`), `pipeline.py` verifica una sola vez
+los requisitos compartidos y reporta el resultado por norma: cada requisito cumple solo si pasan todas las comprobaciones que
+lo citan. `--no-cross` lo ignora.
+
 ## 5. Activar y configurar DAST y ZAP
 
 DAST prueba la aplicación **en ejecución**. Es gratuito, está **activo por defecto** y es **pasivo**: solo usa

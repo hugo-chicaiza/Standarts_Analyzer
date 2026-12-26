@@ -2,6 +2,7 @@
 Each test encodes an attack or defect found in the red-team review (IDs in brackets)."""
 import argparse
 import datetime
+import io
 import json
 import os
 import re
@@ -1394,6 +1395,74 @@ class OsvNothingToScanTests(unittest.TestCase):
             self.assertEqual(fn(ctx)[0], "skip")
         with mock.patch.object(scan, "run", return_value=(127, "", "network error")):
             self.assertEqual(fn(ctx), (None, "osv-scanner produced no report"))
+
+
+class CrossStandardTests(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import cross_kit
+        self.k = cross_kit
+
+    def test_partial_overlap_does_not_pass_both(self):
+        ok = {"verdict": "PASS", "evidence": [{"file": "a"}]}
+        bad = {"verdict": "FAIL", "searched": ["x", "y"]}
+        self.assertEqual(self.k.combine([ok])["verdict"], "PASS")
+        self.assertEqual(self.k.combine([ok, bad])["verdict"], "FAIL")
+        self.assertEqual(self.k.combine([ok, None])["verdict"], "NOT_VERIFIABLE")
+        self.assertEqual(self.k.combine([bad, None])["verdict"], "FAIL")
+
+    def test_a_check_cannot_pass_without_its_own_evidence(self):
+        self.assertEqual(self.k.backed({"verdict": "PASS"}, Path("."))["verdict"], "NOT_VERIFIABLE")
+
+    def test_cross_verifier_may_only_write_its_parts(self):
+        import guard
+        self.assertIn("cross-verifier", guard.AGENT_WRITES)
+
+    def test_adding_or_removing_the_cross_drops_old_verdicts(self):
+        import pipeline
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / ".devsecops" / "out" / "parts").mkdir(parents=True)
+        (root / ".devsecops" / "standards").mkdir()
+        old = root / ".devsecops" / "out" / "parts" / "asvs-v01-1.json"
+        old.write_text("{}", encoding="utf-8")
+        pipe = object.__new__(pipeline.Pipeline)
+        pipe.root, pipe.out, pipe.a = root, root / ".devsecops" / "out", mock.Mock(no_cross=False)
+        pipe.state, pipe.save = {"stages": {"asvs-plan": {}, "scan": {}}}, lambda: None
+        pipe.sync_cross()
+        self.assertTrue(old.exists())  # without a cross nothing changes
+        (root / ".devsecops" / "standards" / "cross.json").write_text("{}", encoding="utf-8")
+        pipe.sync_cross()
+        self.assertEqual(list(pipe.state["stages"]), ["scan"])
+        self.assertFalse(old.exists())
+
+    def test_plan_and_expand_keep_every_id(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        out = root / ".devsecops" / "out"
+        (out / "parts").mkdir(parents=True)
+        (root / ".devsecops" / "standards").mkdir()
+        lib = self.k.asvs.load_library()
+        a, b, c = list(lib)[:3]
+        cross = {"texts": {f"asvs:{i}": lib[i]["text"] for i in (a, b)} | {f"asvs:{c}": "another text"},
+                 "controls": [{"id": "CTL-1", "title": "t", "requirement": "r", "checks": [
+                     {"id": "CTL-1.1", "text": "x", "sources": [f"asvs:{a}", f"asvs:{b}", f"asvs:{c}"]},
+                     {"id": "CTL-1.2", "text": "stricter", "sources": [f"asvs:{b}"]}]}]}
+        (root / ".devsecops" / "standards" / "cross.json").write_text(json.dumps(cross), encoding="utf-8")
+        (out / "asvs-plan.json").write_text(json.dumps({"batches": [{"name": "asvs-v01-1", "ids": [a, b, c]}]}),
+                                            encoding="utf-8")
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.k.cmd_plan(root, ["asvs"])
+        batches = json.loads((out / "asvs-plan.json").read_text(encoding="utf-8"))["batches"]
+        self.assertEqual({x["name"]: x["ids"] for x in batches}, {"asvs-v01-1": [c], "asvs-cross": sorted([a, b])})
+        (out / "parts" / "_cross-1.json").write_text(json.dumps({"verdicts": [
+            {"id": "CTL-1.1", "verdict": "PASS", "evidence": [{"file": "app.py", "line": 1, "snippet": "session_timeout_minutes = 15"}]},
+            {"id": "CTL-1.2", "verdict": "FAIL", "searched": ["a", "b"]}]}), encoding="utf-8")
+        (root / "app.py").write_text("session_timeout_minutes = 15\n", encoding="utf-8")
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.k.cmd_expand(root)
+        got = json.loads((out / "parts" / "asvs-cross.json").read_text(encoding="utf-8"))["verdicts"]
+        self.assertEqual({v["id"]: v["verdict"] for v in got}, {a: "PASS", b: "FAIL"})
 
 
 class InlineRequirementTests(unittest.TestCase):

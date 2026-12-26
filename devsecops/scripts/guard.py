@@ -289,6 +289,7 @@ AGENT_WRITES = {
     "verifier": [r"\.devsecops/out/parts/_verdicts(-\d+)?\.json$"],
     "asvs-verifier": [r"\.devsecops/out/parts/asvs-[\w-]+\.json$"],
     "standards-verifier": [r"\.devsecops/out/parts/std-[\w-]+\.json$"],
+    "cross-verifier": [r"\.devsecops/out/parts/_cross-\d+\.json$"],
 }
 HUMAN_OWNED = re.compile(r"\.devsecops/(decisions\.json|config\.json|PROJECT_CONTEXT\.md|history/|requirements/|context/)", re.I)
 

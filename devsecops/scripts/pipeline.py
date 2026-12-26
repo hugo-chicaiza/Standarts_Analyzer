@@ -17,6 +17,7 @@ Stages: scan, sbom, ssdf (supply-chain controls, no LLM), plan, recon, appsec-<n
 """
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -179,6 +180,24 @@ class Pipeline:
             (self.out / "inventory.previous.md").write_bytes(inventory.read_bytes())
         self.save()
 
+    def sync_cross(self):
+        """Saved plans and verdicts are only valid for the cross they were made with (no file and --no-cross: none)."""
+        f = self.root / ".devsecops" / "standards" / "cross.json"
+        used = "" if getattr(self.a, "no_cross", False) or not f.exists() else hashlib.sha256(f.read_bytes()).hexdigest()
+        if used == self.state.get("cross", ""):
+            return
+        stale = ("asvs", "std-", "cross-", "_cross-", "verify-", "prepare", "finalize", "summary", "render")
+        self.state["stages"] = {k: v for k, v in self.state["stages"].items() if not k.startswith(stale)}
+        parts = self.out / "parts"
+        old = [p for pat in ("asvs-*.json", "std-*.json", "_cross-*.json") for p in parts.glob(pat)]
+        if old:
+            dest = self.out / f"parts-{dt.datetime.now():%Y%m%d-%H%M%S-%f}"
+            dest.mkdir()
+            for p in old:
+                p.rename(dest / p.name)
+        self.state["cross"] = used
+        self.save()
+
     def archive_parts(self):
         """prepare reads every part, so a fresh run must not see the previous ones. They are paid output: keep them."""
         old = sorted((self.out / "parts").glob("*.json"))
@@ -321,6 +340,8 @@ class Pipeline:
     def run(self):
         a = self.a
         self.start_run()
+        if not a.dry_run:
+            self.sync_cross()
         steps_ok = (self.py("scan", "scan.py", ".") and self.py("sbom", "sbom.py", ".")
                     and self.py("ssdf", "ssdf.py", ".", *(["--no-api"] if a.no_api else []))
                     and self.dast_step()
@@ -372,12 +393,15 @@ class Pipeline:
         if not self.llm_group(reviews):
             return self.finish(False)
         asvs_on = (self.root / ".devsecops" / "requirements" / "asvs-profile.md").exists() and not a.no_asvs
+        packs = [] if a.no_standards or a.asvs_only else self.standard_packs()
+        crossed = (self.root / ".devsecops" / "standards" / "cross.json").exists() and not a.no_cross
+        if crossed and (asvs_on or packs) and not self.cross_verify(asvs_on, packs):
+            return self.finish(False)
         # ASVS is scored right after its verification: external packs reuse its verdicts (crosswalk) in this run
         if asvs_on and not (self.asvs_verify() and self.py("asvs-score", "asvs.py", "score", ".")):
             return self.finish(False)
         if a.asvs_only:
             return self.finish(self.py("render", "findings.py", "render", "."))
-        packs = [] if a.no_standards else self.standard_packs()
         for pk in packs:
             if not self.standards_verify(pk):
                 return self.finish(False)
@@ -497,7 +521,7 @@ class Pipeline:
                  for i, r in asvs.load_library().items()}
         rows = self.profile_rows("asvs")
         steps = []
-        for b in plan.get("batches", []):
+        for b in (x for x in plan.get("batches", []) if not x["name"].endswith("-cross")):
             ch_files = ", ".join((lib / p.name).as_posix() for ch in b["chapter"].split(",")
                                  for p in lib.glob(f"v{int(ch[1:]):02d}-*.md"))
             steps.append(((b["name"], "asvs-verifier",
@@ -510,6 +534,25 @@ class Pipeline:
             steps[-1] = ((steps[-1][0][0], steps[-1][0][1], steps[-1][0][2] + incremental.recheck_hint(b), steps[-1][0][3]),
                          steps[-1][1])
         return self.llm_group(steps)
+
+    def cross_verify(self, asvs_on: bool, packs: list) -> bool:
+        """Plan every standard first, then verify what they share once; scoring stays per standard."""
+        if asvs_on and not self.py("asvs-plan", "asvs.py", "plan", ".", *self.requirement_flags()):
+            return False
+        for pk in packs:
+            if not self.py(f"std-{pk}-plan", "standards.py", "plan", pk, ".", *self.requirement_flags()):
+                return False
+        planned = (["asvs"] if asvs_on else []) + packs
+        if not self.py("cross-plan", "cross_kit.py", "plan", ".", *planned):
+            return False
+        plan = self._load(self.out / "cross-plan.json", {})
+        steps = [((b["name"], "cross-verifier",
+                   f"Verify every check of these controls. Write .devsecops/out/parts/{b['name']}.json (exactly this name).",
+                   self.out / "parts" / f"{b['name']}.json"),
+                  {"model": self.models["standards"],
+                   "context": "<controls>\n" + json.dumps(b["controls"], ensure_ascii=False) + "\n</controls>"})
+                 for b in plan.get("batches", [])]
+        return self.llm_group(steps) and self.py("cross-expand", "cross_kit.py", "expand", ".")
 
     def standard_packs(self) -> list:
         """External packs this project opted into: an installed pack plus a profile in .devsecops/requirements/."""
@@ -527,7 +570,7 @@ class Pipeline:
         lib = KIT / "ExternalLibraries" / pack
         texts, rows = standards.raw_blocks(pack), self.profile_rows(pack)
         steps = []
-        for b in plan.get("batches", []):
+        for b in (x for x in plan.get("batches", []) if not x["name"].endswith("-cross")):
             files = ", ".join((lib / f).as_posix() for f in b.get("files", []))
             steps.append(((b["name"], "standards-verifier",
                            f"Verify these requirements of pack {pack} (exact text in {files}): {', '.join(b['ids'])}. "
@@ -596,6 +639,8 @@ def main():
     ap.add_argument("--llm-summary", action="store_true", help="write the executive summary with an LLM (default: deterministic)")
     ap.add_argument("--asvs-only", action="store_true", help="only (re)verify the ASVS profile and re-render")
     ap.add_argument("--no-standards", action="store_true", help="skip external-standard packs (ExternalLibraries) even if profiles exist")
+    ap.add_argument("--no-cross", action="store_true",
+                    help="ignore .devsecops/standards/cross.json and verify every standard on its own")
     ap.add_argument("--standards-only", action="store_true", help="only (re)verify external-standard profiles and re-render")
     a = ap.parse_args()
     root = Path(a.project).resolve()
