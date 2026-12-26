@@ -472,19 +472,19 @@ class Pipeline:
         print("[run ] summary (deterministic, no LLM)")
 
     def profile_rows(self, name: str) -> dict:
-        path = self.root / ".devsecops" / "requirements" / f"{name}-profile.md"
-        return {r["id"]: r for r in asvs.read_profile(path)["rows"]} if path.exists() else {}
+        """The same rows the planner used: ASVS and pack profiles have different id formats."""
+        return (asvs.validate(self.root) if name == "asvs" else standards.validate(name, self.root))[2].get("rows", {})
 
     @staticmethod
-    def brief(ids: list, texts: dict, rows: dict) -> str:
+    def brief(ids: list, texts: dict, rows: dict, intros=()) -> str:
         """The batch's exact requirement text and profile rows, so the agent does not spend turns reading files.
-        Built in memory and sent on stdin: licensed pack text is not copied into the project."""
-        parts = []
+        Built in memory and sent on stdin; this step does not write it to disk."""
+        parts = list(intros)
         for i in ids:
             if i in texts:
-                r = rows.get(i, {})
-                parts.append(f"{texts[i]}\nProfile row: status={r.get('status', '?')} · owner={r.get('owner') or '?'} · "
-                             f"why/where={r.get('reason') or '-'}")
+                r = rows.get(i)
+                parts.append(texts[i] + (f"\nProfile row: status={r['status']} · owner={r['owner'] or '?'} · "
+                                         f"why/where={r['reason'] or '-'}" if r else ""))
         return ("<requirements>\n" + "\n\n".join(parts) + "\n</requirements>") if parts else ""
 
     def asvs_verify(self) -> bool:
@@ -505,7 +505,8 @@ class Pipeline:
                            f"{ch_files}): {', '.join(b['ids'])}. Write "
                            f".devsecops/out/parts/{b['name']}.json (exactly this name) with one verdict per id.",
                            self.out / "parts" / f"{b['name']}.json"),
-                          {"model": self.models["asvs"], "context": self.brief(b["ids"], texts, rows)}))
+                          {"model": self.models["asvs"],
+                           "context": self.brief(b["ids"], texts, rows, asvs.intros(b["ids"]))}))
             steps[-1] = ((steps[-1][0][0], steps[-1][0][1], steps[-1][0][2] + incremental.recheck_hint(b), steps[-1][0][3]),
                          steps[-1][1])
         return self.llm_group(steps)

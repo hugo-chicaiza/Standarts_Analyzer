@@ -151,6 +151,29 @@ def write_profile(p: Path, project: str, level: int, rows: list, lib: dict, root
 
 
 # ---------------------------------------------------------------- commands
+def intros(ids: list) -> list:
+    """Chapter objective and section scope of these requirements, verbatim: they frame how each one is read."""
+    lib, out = load_library(), []
+    wanted = {lib[i]["section"] for i in ids if i in lib}
+    for f in sorted({lib[i]["file"] for i in ids if i in lib}):
+        objective, scope, key = [], {}, None
+        for line in (LIB / f).read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^## (?:(V\d+\.\d+)\b|(Chapter objective))", line)
+            if line.startswith("## "):
+                key = (m.group(1) or "objective") if m else None
+            elif key == "objective":
+                objective.append(line)
+            elif key and not line.startswith(("- **", "Requirements:", "Section scope:")):
+                scope.setdefault(key, []).append(line)
+        chapter = f.split("-")[0]
+        if "".join(objective).strip():
+            out.append(f"Chapter objective ({chapter}):\n" + "\n".join(objective).strip())
+        for sec, lines in scope.items():
+            if sec in wanted and "".join(lines).strip():
+                out.append(f"Section scope {sec}:\n" + "\n".join(lines).strip())
+    return out
+
+
 def cmd_library():
     probs = library_integrity()
     lib = load_library()

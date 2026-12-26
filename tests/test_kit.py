@@ -662,6 +662,30 @@ class StandardsTests(unittest.TestCase):
     def profile(self):
         return self.p.root / ".devsecops" / "requirements" / f"{self.PACK}-profile.md"
 
+    def test_pack_batch_carries_its_profile_rows_and_blocks(self):  # bug: rows were parsed as ASVS, all sent as "?"
+        sys.path.insert(0, str(SCRIPTS))
+        import pipeline
+        self.std("skeleton", self.PACK, str(self.p.root), "--gates", "public")
+        t = self.profile().read_text(encoding="utf-8")
+        t = t.replace("| 5-1 | all | yes | needs_info |  | not reviewed yet |",
+                      "| 5-1 | all | yes | applicable | BE | see app/main.py |")
+        self.profile().write_text(t, encoding="utf-8")
+        pipe = object.__new__(pipeline.Pipeline)
+        pipe.root, pipe.out = self.p.root, self.p.root / ".devsecops" / "out"
+        pipe.a, pipe.models = argparse.Namespace(incremental=False), {"standards": "opus"}
+        sent = []
+
+        def py(name, script, *args):
+            return run(script, *[str(self.p.root) if a == "." else a for a in args]).returncode == 0
+
+        pipe.py = py
+        pipe.llm_group = lambda steps: sent.extend(kw["context"] for _, kw in steps) or True
+        self.assertTrue(pipe.standards_verify(self.PACK))
+        context = "".join(sent)
+        for text in ("status=applicable", "owner=BE", "see app/main.py", "### [TST] 5-1"):
+            self.assertIn(text, context)
+        self.assertNotIn("status=?", context)
+
     def test_integrity_detects_edits_and_unsealed_files(self):
         r = self.std("library", self.PACK)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
