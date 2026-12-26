@@ -9,7 +9,7 @@ from .security import current_user, require_role
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-PAYMENTS_API_SECRET = "Zq7mW2xR9tK4vB8nLp3sD6fG"
+PAYMENTS_URL = "https://svc:Zq7mW2xR9tK4vB8n@payments.example.internal/v1"
 
 
 def db():
