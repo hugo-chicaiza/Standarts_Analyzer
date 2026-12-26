@@ -149,6 +149,28 @@ def gate_of(fm: dict, attrs: str, gates: dict) -> str:
     return "all"
 
 
+def raw_blocks(pack: str) -> dict:
+    """id -> its whole `### [TAG] id` block, verbatim (first occurrence wins, like load_pack)."""
+    out = {}
+    for f in content_files(pack_dir(pack)):
+        cur, fence = None, False
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if not fence:
+                m = BLOCK.match(line)
+                if m:
+                    rid = m.group(2).strip().strip("[]").strip()
+                    cur = None
+                    if rid not in out:
+                        cur = out[rid] = []
+                elif re.match(r"^#{1,3}\s", line):
+                    cur = None
+            if line.strip().startswith("```"):
+                fence = not fence
+            if cur is not None:
+                cur.append(line)
+    return {k: "\n".join(v).strip() for k, v in out.items()}
+
+
 def load_pack(pack: str) -> dict:
     meta = pack_meta(pack)
     gates, reqs = meta["gates"], {}

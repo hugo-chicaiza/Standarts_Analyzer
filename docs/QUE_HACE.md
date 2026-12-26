@@ -70,6 +70,9 @@ devsecops/                          (el plugin, igual para todos los proyectos)
 Los pasos 7–8, los lotes de 9 y los de 11 se ejecutan en paralelo (`pipeline.jobs`), con reintento del paso fallido y
 reanudación automática al reiniciarse el límite de uso.
 
+Cada lote de ASVS o de un pack recibe en el prompt (por entrada estándar) el texto exacto de sus requisitos y la fila
+del perfil, insertados por el script (sin IA y sin copiarlos a archivos del proyecto), para que el agente no gaste turnos leyéndolos.
+
 Con `--incremental` solo se revisan los archivos cambiados desde `baseline.json`; los veredictos de requisitos no afectados
 se reutilizan desde `out/asvs-cache.json` y `out/std-<pack>-cache.json` (`scripts/incremental.py`, sin IA).
 

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -944,13 +945,13 @@ class PipelineSchedulingTests(unittest.TestCase):
         return pipe
 
     def step(self, name):
-        return ((name, "verifier", "p", self.p.root / ".devsecops" / "out" / "parts" / f"{name}.json"), {})
+        return ((name, "verifier", name, self.p.root / ".devsecops" / "out" / "parts" / f"{name}.json"), {})
 
     def fake(self, behaviour):
         calls = []
 
         def run_(cmd, **kw):
-            name = next(c for c in calls_names if c == cmd[2])
+            name = next(c for c in calls_names if c == kw["input"])
             calls.append(name)
             text = behaviour(name, calls.count(name))
             if text is None:
@@ -1054,12 +1055,14 @@ class IncrementalTests(unittest.TestCase):
         self.calls = []
         self.fail_agents = set()
         self.answer_unchanged = False
+        self.contexts = {}
 
     def fake_llm(self, pipe):
         def llm(name, agent, prompt, expect, **kw):
             if pipe.done(name) and expect.exists():
                 return True
             self.calls.append((name, prompt))
+            self.contexts[name] = kw.get("context", "")
             if agent in self.fail_agents:
                 pipe.mark(name, "failed")
                 return False
@@ -1129,6 +1132,8 @@ class IncrementalTests(unittest.TestCase):
         self.assertNotIn("app/mod0.py", prompts["appsec-1"])
         self.assertIn("RE-CHECK", prompts["asvs-recheck-r1"])
         self.assertIn("v02-validation", prompts["asvs-recheck-r1"])
+        self.assertIn("2.2.1 [L1]", self.contexts["asvs-recheck-r1"])
+        self.assertIn("backend rule", self.contexts["asvs-recheck-r1"])
         self.assertEqual(self.results()["1.2.4"]["source"], "carried")
         self.assertEqual(self.results()["2.2.1"]["verdict"], "PASS")
 
@@ -1352,6 +1357,45 @@ class OptionalModulesTests(unittest.TestCase):
         areas = {c["area"]: c for c in self.p.final()["coverage"]}
         self.assertEqual(areas["runtime testing (DAST)"]["status"], "not_checked")
         self.assertEqual(areas["deep dataflow SAST (CodeQL)"]["status"], "not_checked")
+
+
+class InlineRequirementTests(unittest.TestCase):
+    def test_pack_block_is_whole_and_first_occurrence_wins(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import standards
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "x-1.md"
+            f.write_text("# t\n\n### [REQ] 1.1\n- **Requirement:** do it\n```\n## not a heading\n```\n"
+                         "- **Test requirements:** check A\n  and B\n#### note\nstill here\n\n## Next section\nout\n"
+                         "### [REQ] 1.1\n- **Requirement:** duplicate\n", encoding="utf-8")
+            with mock.patch.object(standards, "content_files", return_value=[f]), \
+                    mock.patch.object(standards, "pack_dir", return_value=Path(d)):
+                block = standards.raw_blocks("x")["1.1"]
+        for text in ("do it", "## not a heading", "check A", "and B", "still here"):
+            self.assertIn(text, block)
+        self.assertNotIn("out", block.splitlines())
+        self.assertNotIn("duplicate", block)
+
+    def test_every_id_of_the_batch_reaches_the_agent(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import pipeline
+        brief = pipeline.Pipeline.brief(["1.1", "1.2"], {"1.1": "first text", "1.2": "second text"},
+                                        {"1.1": {"status": "applicable", "owner": "BE", "reason": "app/x.py"}})
+        for text in ("first text", "second text", "app/x.py", "<requirements>"):
+            self.assertIn(text, brief)
+
+    def test_prompt_goes_on_stdin_not_argv(self):  # long prompts exceeded the Windows command line limit
+        sys.path.insert(0, str(SCRIPTS))
+        import pipeline
+        src = (SCRIPTS / "pipeline.py").read_text(encoding="utf-8")
+        self.assertNotIn('"-p", prompt', src)
+        pipe = object.__new__(pipeline.Pipeline)
+        pipe.root, pipe.timeout, pipe.lock, pipe.state = Path("."), 1, threading.Lock(), {"stages": {}}
+        pipe.mark = lambda *a, **k: None
+        with mock.patch.object(pipeline.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, "{}", "")) as run:
+            pipe.attempt("s", ["claude", "-p"], Path("missing.json"), "x" * 40000)
+        self.assertEqual(len(run.call_args.kwargs["input"]), 40000)
 
 
 if __name__ == "__main__":

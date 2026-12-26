@@ -31,8 +31,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parent
 sys.path.insert(0, str(HERE))
+import asvs  # noqa: E402
 import incremental  # noqa: E402
 from scan import safe_dir  # noqa: E402
+import standards  # noqa: E402
 
 # changes that the platform reviewer has to look at: CI, containers, IaC, configuration, dependencies
 PLATFORM_PATHS = re.compile(
@@ -215,7 +217,7 @@ class Pipeline:
         self.mark(name, "done")
         return True
 
-    def llm(self, name, agent, prompt, expect: Path, model=None, budget=None):
+    def llm(self, name, agent, prompt, expect: Path, model=None, budget=None, context=""):
         if self.done(name) and expect.exists():
             print(f"[skip] {name} (done)")
             return True
@@ -226,7 +228,7 @@ class Pipeline:
         if not self.claude:
             self.mark(name, "failed", error="claude CLI not found on PATH")
             return False
-        cmd = [self.claude, "-p", prompt, "--plugin-dir", str(KIT), "--permission-mode", "dontAsk",
+        cmd = [self.claude, "-p", "--plugin-dir", str(KIT), "--permission-mode", "dontAsk",
                "--allowedTools", LLM_TOOLS, "--output-format", "json", "--max-budget-usd", str(budget or self.budget)]
         if agent:
             cmd += ["--agent", f"devsecops:{agent}"]
@@ -239,7 +241,7 @@ class Pipeline:
             if expect.exists():
                 expect.unlink()  # never accept a stale output from an earlier attempt
             self.mark(name, "running")
-            ok, error, meta = self.attempt(name, cmd, expect)
+            ok, error, meta = self.attempt(name, cmd, expect, f"{prompt}\n\n{context}".strip())
             if ok:
                 return True
             wait = limit_wait_seconds(f"{meta.get('result') or ''} {error}")
@@ -268,11 +270,11 @@ class Pipeline:
             self.stop.wait(min(left, 30))
         return False
 
-    def attempt(self, name, cmd, expect: Path):
+    def attempt(self, name, cmd, expect: Path, stdin: str):
         """One `claude -p` process. Returns (ok, error text, CLI metadata) and records status and cost."""
         try:
             r = subprocess.run(cmd, cwd=self.root, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               stdin=subprocess.DEVNULL, timeout=self.timeout * 60)
+                               input=stdin, timeout=self.timeout * 60)
         except subprocess.TimeoutExpired:
             self.mark(name, "failed", error=f"timeout after {self.timeout} min")
             return False, f"timeout after {self.timeout} min", {}
@@ -469,12 +471,31 @@ class Pipeline:
                                                           encoding="utf-8")
         print("[run ] summary (deterministic, no LLM)")
 
+    def profile_rows(self, name: str) -> dict:
+        path = self.root / ".devsecops" / "requirements" / f"{name}-profile.md"
+        return {r["id"]: r for r in asvs.read_profile(path)["rows"]} if path.exists() else {}
+
+    @staticmethod
+    def brief(ids: list, texts: dict, rows: dict) -> str:
+        """The batch's exact requirement text and profile rows, so the agent does not spend turns reading files.
+        Built in memory and sent on stdin: licensed pack text is not copied into the project."""
+        parts = []
+        for i in ids:
+            if i in texts:
+                r = rows.get(i, {})
+                parts.append(f"{texts[i]}\nProfile row: status={r.get('status', '?')} · owner={r.get('owner') or '?'} · "
+                             f"why/where={r.get('reason') or '-'}")
+        return ("<requirements>\n" + "\n\n".join(parts) + "\n</requirements>") if parts else ""
+
     def asvs_verify(self) -> bool:
         """Verify the approved ASVS profile: deterministic split, then one short agent process per chapter batch."""
         if not self.py("asvs-plan", "asvs.py", "plan", ".", *self.requirement_flags()):
             return False
         plan = self._load(self.out / "asvs-plan.json", {})
         lib = KIT / "references" / "asvs" / "5.0.0"
+        texts = {i: f"{i} [L{r['level']}] ({r['chapter']} / {r['section_title']}) {r['text']}"
+                 for i, r in asvs.load_library().items()}
+        rows = self.profile_rows("asvs")
         steps = []
         for b in plan.get("batches", []):
             ch_files = ", ".join((lib / p.name).as_posix() for ch in b["chapter"].split(",")
@@ -483,7 +504,8 @@ class Pipeline:
                            f"Verify these OWASP ASVS 5.0.0 requirements ({b['chapter']}; exact text in "
                            f"{ch_files}): {', '.join(b['ids'])}. Write "
                            f".devsecops/out/parts/{b['name']}.json (exactly this name) with one verdict per id.",
-                           self.out / "parts" / f"{b['name']}.json"), {"model": self.models["asvs"]}))
+                           self.out / "parts" / f"{b['name']}.json"),
+                          {"model": self.models["asvs"], "context": self.brief(b["ids"], texts, rows)}))
             steps[-1] = ((steps[-1][0][0], steps[-1][0][1], steps[-1][0][2] + incremental.recheck_hint(b), steps[-1][0][3]),
                          steps[-1][1])
         return self.llm_group(steps)
@@ -502,6 +524,7 @@ class Pipeline:
             return False
         plan = self._load(self.out / f"std-{pack}-plan.json", {})
         lib = KIT / "ExternalLibraries" / pack
+        texts, rows = standards.raw_blocks(pack), self.profile_rows(pack)
         steps = []
         for b in plan.get("batches", []):
             files = ", ".join((lib / f).as_posix() for f in b.get("files", []))
@@ -509,7 +532,8 @@ class Pipeline:
                            f"Verify these requirements of pack {pack} (exact text in {files}): {', '.join(b['ids'])}. "
                            f"Profile: .devsecops/requirements/{pack}-profile.md. Write .devsecops/out/parts/{b['name']}.json "
                            f"(exactly this name) with one verdict per id." + related_hint(b) + incremental.recheck_hint(b),
-                           self.out / "parts" / f"{b['name']}.json"), {"model": self.models["standards"]}))
+                           self.out / "parts" / f"{b['name']}.json"),
+                          {"model": self.models["standards"], "context": self.brief(b["ids"], texts, rows)}))
         return self.llm_group(steps)
 
     def finish(self, ok):

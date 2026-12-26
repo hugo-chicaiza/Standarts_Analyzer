@@ -50,7 +50,8 @@ python devsecops/scripts/pipeline.py <project> --max-loc 3000 --budget 4      # 
 python devsecops/scripts/pipeline.py <project> --fresh                        # start over
 ```
 Runs short-lived steps (independent ones in parallel, `pipeline.jobs`) — scan → sbom → plan (risk-ranked shards) → recon → appsec per shard → platform →
-prepare → verifier in batches → finalize → summary → render — each LLM step a separate `claude -p --agent` process
+prepare → verifier in batches → finalize → summary → render (ASVS/pack batches get their exact requirement text and
+profile rows on stdin) — each LLM step a separate `claude -p --agent` process
 that exits when done. Every step checkpoints to `.devsecops/out/state.json` (status, cost, errors); after an
 interruption (memory, timeout, budget) the same command resumes at the failed step. `/devsecops:assess` remains the
 interactive, single-session variant for small repos.

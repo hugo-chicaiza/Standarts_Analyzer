@@ -466,7 +466,8 @@ python "$KIT/scripts/pipeline.py" .
 
 `[py]` es Python (0 tokens) e `[IA]` es un agente en un proceso corto que libera memoria al terminar. Los pasos `[IA]`
 independientes (fragmentos de appsec y platform, lotes de ASVS, de cada pack y del verificador) se ejecutan **en
-paralelo**, 4 a la vez (`pipeline.jobs`; usa `--jobs 1` en equipos con poca memoria).
+paralelo**, 4 a la vez (`pipeline.jobs`; usa `--jobs 1` en equipos con poca memoria). El script entrega a cada lote el texto de sus requisitos y su fila del
+perfil; no hay que configurar nada.
 
 ```
 [py] scan → [py] sbom → [py] ssdf → [py] dast → [py] plan → [IA] recon → [IA] appsec ×fragmento → [IA] platform
