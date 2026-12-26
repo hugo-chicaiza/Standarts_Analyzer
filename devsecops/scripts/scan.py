@@ -387,7 +387,9 @@ def s_bandit(ctx):
 def s_osv(ctx):
     root, outdir, b = ctx["root"], ctx["outdir"], ctx["bin"]
     rep = outdir / "osv.sarif"
-    run(tool_argv(b, ["scan", "source", "-r", "--format", "sarif", "--output", str(rep), str(root)]), root, timeout=1800)
+    code, so, se = run(tool_argv(b, ["scan", "source", "-r", "--format", "sarif", "--output", str(rep), str(root)]), root, timeout=1800)
+    if not rep.exists() and code == 128 and "No package sources found" in so + se:
+        return "skip", "no dependency manifests to check"  # not a failure: there is nothing to scan
     if not rep.exists():
         run(tool_argv(b, ["--format", "sarif", "--output", str(rep), "-r", str(root)]), root, timeout=1800)
     if not rep.exists():

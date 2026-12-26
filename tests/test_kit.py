@@ -1383,6 +1383,19 @@ class OptionalModulesTests(unittest.TestCase):
         self.assertEqual(areas["deep dataflow SAST (CodeQL)"]["status"], "not_checked")
 
 
+class OsvNothingToScanTests(unittest.TestCase):
+    def test_no_packages_is_skip_not_failure(self):  # bug: any project without manifests reported osv as failed
+        sys.path.insert(0, str(SCRIPTS))
+        import scan
+        ctx = {"root": Path("."), "outdir": Path(tempfile.mkdtemp()), "bin": "osv-scanner", "stack": {}}
+        self.addCleanup(shutil.rmtree, ctx["outdir"], True)
+        fn = next(f for n, f in vars(scan).items() if n.startswith("s_osv"))
+        with mock.patch.object(scan, "run", return_value=(128, "", "No package sources found, --help")):
+            self.assertEqual(fn(ctx)[0], "skip")
+        with mock.patch.object(scan, "run", return_value=(127, "", "network error")):
+            self.assertEqual(fn(ctx), (None, "osv-scanner produced no report"))
+
+
 class InlineRequirementTests(unittest.TestCase):
     def test_pack_block_is_whole_and_first_occurrence_wins(self):
         sys.path.insert(0, str(SCRIPTS))
