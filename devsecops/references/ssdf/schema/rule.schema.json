@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Catalog rule",
+  "type": "object",
+  "required": [
+    "id",
+    "ref",
+    "derivation",
+    "title",
+    "scope",
+    "mode",
+    "severity"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Z0-9]+\\.[A-Za-z0-9._-]+$"
+    },
+    "ref": {
+      "type": "object",
+      "minProperties": 1
+    },
+    "derivation": {
+      "enum": [
+        "direct",
+        "inferred"
+      ]
+    },
+    "title": {
+      "type": "string",
+      "minLength": 5
+    },
+    "scope": {
+      "enum": [
+        "repo",
+        "code",
+        "pipeline",
+        "release",
+        "org"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "auto",
+        "assisted",
+        "manual"
+      ]
+    },
+    "severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ]
+    },
+    "applicable_if": {
+      "type": "string"
+    },
+    "params": {
+      "type": "object"
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "pass": {
+      "type": "string"
+    },
+    "fail": {
+      "type": "string"
+    },
+    "unknown_if": {
+      "type": "string"
+    },
+    "fix": {
+      "type": "string"
+    },
+    "question": {
+      "type": "string"
+    },
+    "evidence_expected": {
+      "type": "string"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "enum": [
+              "auto",
+              "assisted"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "inputs",
+          "pass",
+          "fail",
+          "unknown_if",
+          "fix"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "manual"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "question",
+          "evidence_expected"
+        ]
+      }
+    }
+  ]
+}

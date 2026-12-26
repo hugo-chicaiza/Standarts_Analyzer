@@ -1,0 +1,87 @@
+{
+  "project": "my-project",
+  "exclude": [
+    "node_modules",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    ".git",
+    ".devsecops",
+    "__pycache__",
+    "coverage",
+    ".next",
+    "vendor"
+  ],
+  "scanners": {
+    "gitleaks": true,
+    "semgrep": true,
+    "bandit": true,
+    "pip-audit": true,
+    "npm-audit": true,
+    "osv-scanner": true,
+    "trivy": true,
+    "builtin-secrets": true,
+    "codeql": false
+  },
+  "semgrep_configs": [
+    "p/default"
+  ],
+  "codeql": {
+    "languages": [],
+    "suite": "security-extended",
+    "license_ack": ""
+  },
+  "max_candidates": 400,
+  "fail_on": "high",
+  "models": {
+    "recon": "opus",
+    "review": "opus",
+    "asvs": "opus",
+    "standards": "opus",
+    "verify_high": "opus",
+    "verify_other": "opus",
+    "summary": "opus"
+  },
+  "pipeline": {
+    "max_loc": 3000,
+    "budget_per_step": 4,
+    "verify_batch": 8,
+    "timeout_minutes": 45,
+    "jobs": 4,
+    "retries": 1,
+    "limit_wait_hours": 6,
+    "verify_scope": "high"
+  },
+  "ssdf_params": {
+    "sla_days_critical": null,
+    "sla_days_high": null,
+    "triage_sla_days": null
+  },
+  "dast": {
+    "enabled": true,
+    "targets": [
+      {
+        "name": "local",
+        "url": "http://127.0.0.1:8000",
+        "environment": "local",
+        "openapi": "/openapi.json",
+        "paths": [
+          "/",
+          "/api/v1/"
+        ]
+      }
+    ],
+    "authorized_by": "",
+    "authorized_on": "",
+    "allow_production": false,
+    "zap": {
+      "enabled": true,
+      "mode": "baseline",
+      "image": "ghcr.io/zaproxy/zaproxy:stable",
+      "max_minutes": 10
+    },
+    "auth_header_env": "",
+    "request_timeout_seconds": 10
+  }
+}

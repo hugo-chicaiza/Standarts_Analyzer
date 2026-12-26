@@ -1,0 +1,9 @@
+# Add to your repository's CODEOWNERS (GitHub/GitLab/Bitbucket/Azure DevOps all support an equivalent).
+# These files change how risk is judged or suppressed; a pull request must not be able to edit them unreviewed.
+/.devsecops/PROJECT_CONTEXT.md   @your-org/security-owners
+/.devsecops/decisions.json       @your-org/security-owners
+/.devsecops/config.json          @your-org/security-owners
+/.devsecops/history/             @your-org/security-owners
+/.devsecops/context/             @your-org/security-owners
+/.devsecops/requirements/        @your-org/security-owners
+/.claude/                        @your-org/security-owners

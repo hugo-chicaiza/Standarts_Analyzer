@@ -1,0 +1,510 @@
+catalog: SSDF
+version: "1.1"
+source: "NIST SP 800-218, Table 1 (Feb 2022)"
+notes:
+  - "SSDF defines practices, not pass/fail tests. Each rule is a TOOL-DEFINED check derived from a task/example. Severity values are tool-defined defaults, not NIST."
+  - "derivation: direct = the SSDF example literally names it; inferred = a GitHub-specific implementation of the example's intent."
+  - "Entries in inputs starting with GET are UNVERIFIED API hints. Confirm against current GitHub REST docs before implementing."
+  - "ref.source SSC-NOTES = the user-supplied supply-chain/CI-CD notes, not NIST SP 800-218."
+valid_task_ids: [PO.1.1, PO.1.2, PO.1.3, PO.2.1, PO.2.2, PO.2.3, PO.3.1, PO.3.2, PO.3.3, PO.4.1, PO.4.2, PO.5.1, PO.5.2, PS.1.1, PS.2.1, PS.3.1, PS.3.2, PW.1.1, PW.1.2, PW.1.3, PW.2.1, PW.4.1, PW.4.2, PW.4.4, PW.5.1, PW.6.1, PW.6.2, PW.7.1, PW.7.2, PW.8.1, PW.8.2, PW.9.1, PW.9.2, RV.1.1, RV.1.2, RV.1.3, RV.2.1, RV.2.2, RV.3.1, RV.3.2, RV.3.3, RV.3.4]
+retired_ids: [PW.3, PW.3.1, PW.3.2, PW.4.3, PW.4.5, PW.5.2]
+modes:
+  auto: "Decidable from API/file evidence"
+  assisted: "AI gathers evidence, a human confirms"
+  manual: "Human answers the question"
+rules:
+  # ---------- PS: Protect the Software ----------
+  - id: SSDF.PS.1.1.01
+    ref: {task: PS.1.1, example: 2}
+    derivation: inferred
+    title: "Default branch changes only via pull request; no force-push or deletion"
+    scope: repo
+    mode: auto
+    severity: high
+    inputs: ["GET /repos/{o}/{r}/branches/{default}/protection", "GET /repos/{o}/{r}/rulesets"]
+    pass: "Protection or ruleset requires PRs and blocks force-push and deletion"
+    fail: "Any of those three is not enforced"
+    unknown_if: "Token cannot read protection settings or rulesets"
+    fix: "Enable branch protection or a ruleset: required PRs, block force-push, block deletion"
+  - id: SSDF.PS.1.1.02
+    ref: {task: PS.1.1, example: 4}
+    derivation: direct
+    title: "Code owner reviews and approves changes"
+    scope: repo
+    mode: auto
+    severity: high
+    inputs: ["CODEOWNERS | .github/CODEOWNERS | docs/CODEOWNERS", "default-branch protection: require code owner review"]
+    pass: "CODEOWNERS exists, has no syntax errors, covers '*' or all security-relevant paths, and code-owner review is required"
+    fail: "File missing, or review not required"
+    unknown_if: "Protection settings unreadable"
+    fix: "Add CODEOWNERS and enable 'require review from code owners'"
+  - id: SSDF.PS.1.1.03
+    ref: {task: PS.1.1, example: 3}
+    derivation: direct
+    title: "Commit signing"
+    scope: repo
+    mode: auto
+    severity: medium
+    inputs: ["protection/ruleset: required signed commits", "GET /repos/{o}/{r}/commits (field commit.verification.verified), sample last 50 non-merge commits on default branch"]
+    pass: "Signed commits are enforced, or 100% of sampled commits are verified"
+    fail: "Not enforced and >=1 sampled commit unverified"
+    unknown_if: "Commit list unreadable"
+    fix: "Require signed commits; document the signing method"
+  - id: SSDF.PS.1.1.04
+    ref: {task: PS.1.1, example: 1}
+    derivation: inferred
+    title: "Repository access follows least privilege"
+    scope: repo
+    mode: assisted
+    severity: medium
+    inputs: ["GET /repos/{o}/{r}/collaborators (permission levels)", "team permissions"]
+    pass: "Admin/maintain holders are listed and a human confirms each is justified"
+    fail: "Outside collaborators or bots hold admin/write without justification"
+    unknown_if: "Token lacks permission to list collaborators"
+    fix: "Reduce roles; use teams; review periodically"
+  - id: SSDF.PS.1.1.05
+    ref: {task: PS.1.1, example: 5}
+    derivation: direct
+    title: "Executables are code-signed"
+    scope: release
+    mode: assisted
+    severity: medium
+    applicable_if: "Repo publishes executables/installers/container images"
+    inputs: ["release assets", "signature files (.sig, .asc, .pem, .bundle)", "release workflow signing step"]
+    pass: "Each executable asset has a verifiable signature or signing step in the release workflow"
+    fail: "Executable assets are published unsigned"
+    unknown_if: "Assets are not accessible"
+    fix: "Sign artifacts in the release workflow (keys protected, see SSC-NOTES attestation)"
+  - id: SSDF.PS.1.1.06
+    ref: {task: PS.1.1, example: 1}
+    derivation: inferred
+    title: "Workflow token uses least privilege"
+    scope: pipeline
+    mode: auto
+    severity: high
+    inputs: ["permissions: blocks in workflows", "GET /repos/{o}/{r}/actions/permissions/workflow"]
+    pass: "Default token is read-only and write scopes are declared per job where needed"
+    fail: "Default is write-all or a workflow grants broad write without need"
+    unknown_if: "Actions settings unreadable"
+    fix: "Set default read-only; add minimal permissions per job"
+  - id: SSDF.PS.2.1.01
+    ref: {task: PS.2.1, example: 1}
+    derivation: direct
+    title: "Release integrity information is published"
+    scope: release
+    mode: auto
+    severity: medium
+    applicable_if: "Repo publishes release assets"
+    inputs: ["GET /repos/{o}/{r}/releases (assets)"]
+    pass: "Every release asset has a checksum or signature/attestation published alongside"
+    fail: "Any asset lacks one"
+    unknown_if: "No releases accessible"
+    fix: "Publish SHA-256 checksums and/or signatures with each release"
+  - id: SSDF.PS.3.1.01
+    ref: {task: PS.3.1, example: 1}
+    derivation: inferred
+    title: "Release tags are protected from rewrite/deletion"
+    scope: release
+    mode: auto
+    severity: medium
+    inputs: ["tag protection or tag rulesets via GET /repos/{o}/{r}/rulesets"]
+    pass: "Release tag pattern is protected against update and deletion"
+    fail: "No protection for release tags"
+    unknown_if: "Rulesets unreadable"
+    fix: "Add a tag ruleset for release tags"
+  - id: SSDF.PS.3.2.01
+    ref: {task: PS.3.2, example: 1}
+    derivation: direct
+    title: "SBOM available for each release in a standard format"
+    scope: release
+    mode: auto
+    severity: medium
+    inputs: ["release assets named *sbom*, *.spdx.json, *.cdx.json", "GET /repos/{o}/{r}/dependency-graph/sbom (current state only)"]
+    pass: "Latest release has an SPDX or CycloneDX SBOM attached"
+    fail: "No SBOM attached to the latest release"
+    unknown_if: "No releases; dependency graph disabled"
+    fix: "Generate SBOM in the release workflow and attach it"
+  - id: SSDF.PS.3.2.02
+    ref: {task: PS.3.2, example: 4}
+    derivation: direct
+    title: "Provenance data regenerated when components change"
+    scope: pipeline
+    mode: assisted
+    severity: low
+    inputs: ["workflow step that generates SBOM/provenance on release or dependency change"]
+    pass: "Workflow regenerates SBOM/provenance on release or dependency updates"
+    fail: "SBOM is static or manually produced"
+    unknown_if: "No workflows"
+    fix: "Automate SBOM generation in CI"
+
+  # ---------- PO: toolchain and environment (repo-visible) ----------
+  - id: SSDF.PO.3.2.01
+    ref: {task: PO.3.2, example: 3}
+    derivation: direct
+    title: "Pipelines defined as code in the repository"
+    scope: pipeline
+    mode: auto
+    severity: low
+    applicable_if: "Repo contains buildable/deployable software"
+    inputs: [".github/workflows/*.yml", "other CI config files"]
+    pass: "Build/test pipeline is defined in versioned files"
+    fail: "No CI/CD definition found in checked paths"
+    unknown_if: "CI runs on an external system not visible from the repo"
+    fix: "Define build/test/release as code"
+  - id: SSDF.PO.3.2.02
+    ref: {task: PO.3.2, example: 7}
+    derivation: inferred
+    title: "Third-party actions/tools pinned to immutable references"
+    scope: pipeline
+    mode: auto
+    severity: medium
+    inputs: ["uses: entries in workflow files", "container image references"]
+    pass: "Every third-party 'uses:' is pinned to a full 40-char commit SHA (or image digest)"
+    fail: "Any third-party reference uses a tag or branch"
+    unknown_if: "Workflow files unreadable"
+    fix: "Pin to commit SHAs; update via reviewed automation"
+  - id: SSDF.PO.3.2.03
+    ref: {task: PO.3.2, example: 4}
+    derivation: direct
+    title: "Reproducible builds"
+    scope: pipeline
+    mode: manual
+    severity: info
+    question: "Can an independent party rebuild the release and obtain identical artifacts?"
+    evidence_expected: "Build docs, pinned toolchain, reproducibility test"
+  - id: SSDF.PO.3.3.01
+    ref: {task: PO.3.3, example: 1}
+    derivation: direct
+    title: "Pipeline retains evidence of security activities"
+    scope: pipeline
+    mode: assisted
+    severity: low
+    inputs: ["upload-artifact/SARIF upload steps", "retention settings"]
+    pass: "Scan results/logs are stored as artifacts or code-scanning results with defined retention"
+    fail: "Security steps leave no retained output"
+    unknown_if: "No workflows"
+    fix: "Upload SARIF/reports; set retention policy (org-defined)"
+  - id: SSDF.PO.5.1.01
+    ref: {task: PO.5.1, example: 1}
+    derivation: direct
+    title: "Multi-factor authentication required for the organization"
+    scope: org
+    mode: auto
+    severity: high
+    applicable_if: "Repo belongs to an organization"
+    inputs: ["GET /orgs/{org} field two_factor_requirement_enabled"]
+    pass: "Value is true"
+    fail: "Value is false"
+    unknown_if: "Caller is not an org owner or field absent"
+    fix: "Enable 2FA requirement for the org"
+  - id: SSDF.PO.5.1.02
+    ref: {source: SSC-NOTES, topic: "Stealing secrets by submitting merge requests"}
+    derivation: inferred
+    title: "Untrusted PR code cannot reach secrets in workflows"
+    scope: pipeline
+    mode: auto
+    severity: high
+    inputs: ["workflow triggers: pull_request_target, workflow_run", "checkout of PR head ref with secrets or write token", "self-hosted runners on public repos"]
+    pass: "No privileged trigger checks out or executes untrusted PR code"
+    fail: "A privileged trigger runs PR-controlled code or uses secrets with it"
+    unknown_if: "Workflow files unreadable"
+    fix: "Use pull_request for untrusted code; separate privileged jobs; no secrets in fork runs"
+  - id: SSDF.PO.5.1.03
+    ref: {source: SSC-NOTES, topic: "Stolen credentials"}
+    derivation: inferred
+    title: "Secret scanning and push protection enabled"
+    scope: repo
+    mode: auto
+    severity: high
+    inputs: ["GET /repos/{o}/{r} field security_and_analysis.secret_scanning / secret_scanning_push_protection"]
+    pass: "Both are 'enabled'"
+    fail: "Either is 'disabled'"
+    unknown_if: "Field absent (permissions or plan)"
+    fix: "Enable both"
+  - id: SSDF.PO.5.1.04
+    ref: {source: SSC-NOTES, topic: "Stolen credentials"}
+    derivation: inferred
+    title: "No hardcoded secrets in tree or history"
+    scope: code
+    mode: assisted
+    severity: critical
+    inputs: ["secret-scanning alerts", "scanner output over working tree and history"]
+    pass: "No open secret alerts and scanner finds none"
+    fail: "Any valid-looking secret found (redact in evidence)"
+    unknown_if: "No scanner output and alerts unreadable"
+    fix: "Revoke and rotate, then remove; do not just delete the commit"
+
+  # ---------- PW: Produce Well-Secured Software ----------
+  - id: SSDF.PW.1.1.01
+    ref: {task: PW.1.1, example: 1}
+    derivation: inferred
+    title: "Threat model or risk model artifact exists"
+    scope: repo
+    mode: assisted
+    severity: low
+    inputs: ["docs/ or root: threat-model*, THREAT*, security design docs"]
+    pass: "A model exists, names assets, threats and mitigations, and was updated within the org-defined period"
+    fail: "No model found in checked paths"
+    unknown_if: "Model kept outside the repo; update period not defined"
+    fix: "Create and maintain a threat model"
+  - id: SSDF.PW.1.2.01
+    ref: {task: PW.1.2, example: 2}
+    derivation: inferred
+    title: "Design decisions, risk responses and exceptions are recorded"
+    scope: repo
+    mode: assisted
+    severity: low
+    inputs: ["ADR directory", "docs on security exceptions"]
+    pass: "Records exist for security-relevant design decisions and exceptions"
+    fail: "None found"
+    unknown_if: "Records kept outside the repo"
+    fix: "Adopt ADRs including security exceptions"
+  - id: SSDF.PW.2.1.01
+    ref: {task: PW.2.1, example: 6}
+    derivation: direct
+    title: "Design review performed by someone not involved in the design"
+    scope: org
+    mode: manual
+    severity: info
+    question: "Who reviewed the design, were they independent, and where are the findings recorded?"
+    evidence_expected: "Review record in spec, issue tracker or threat model"
+  - id: SSDF.PW.4.1.01
+    ref: {task: PW.4.1, example: 3}
+    derivation: inferred
+    title: "Dependency manifests have lockfiles"
+    scope: code
+    mode: auto
+    severity: medium
+    inputs: ["package.json with package-lock.json|yarn.lock|pnpm-lock.yaml", "requirements*.txt|poetry.lock|Pipfile.lock", "go.mod with go.sum", "pom.xml, Gemfile.lock, Cargo.lock, etc."]
+    pass: "Every detected manifest has a committed lockfile (libraries may be exempt: state it)"
+    fail: "A manifest lacks a lockfile"
+    unknown_if: "Ecosystem not recognized"
+    fix: "Commit lockfiles"
+  - id: SSDF.PW.4.4.01
+    ref: {task: PW.4.4, example: 2}
+    derivation: direct
+    title: "Automatic detection of known vulnerabilities in components"
+    scope: repo
+    mode: auto
+    severity: high
+    inputs: ["GET /repos/{o}/{r} field security_and_analysis.dependabot_security_updates", "dependabot alerts availability", "SCA step in workflows"]
+    pass: "Dependency alerts enabled or an SCA step runs in CI"
+    fail: "Neither exists"
+    unknown_if: "Settings unreadable"
+    fix: "Enable dependency alerts and automated updates, or add SCA to CI"
+  - id: SSDF.PW.4.4.02
+    ref: {task: PW.4.4, example: 1}
+    derivation: inferred
+    title: "Open critical/high dependency alerts within remediation SLA"
+    scope: code
+    mode: auto
+    severity: high
+    params: {sla_days_critical: null, sla_days_high: null}
+    inputs: ["GET /repos/{o}/{r}/dependabot/alerts?state=open"]
+    pass: "No open critical/high alert older than the SLA"
+    fail: "At least one exceeds the SLA"
+    unknown_if: "SLA params are null (org must define them) or alerts unreadable"
+    fix: "Update or mitigate; record exceptions (see RV.2.2)"
+  - id: SSDF.PW.4.4.03
+    ref: {task: PW.4.4, example: 6}
+    derivation: inferred
+    title: "Component integrity is verifiable via lockfile hashes/checksums"
+    scope: code
+    mode: auto
+    severity: medium
+    inputs: ["lockfile integrity fields (e.g. npm 'integrity'), go.sum, hash-pinned requirements"]
+    pass: "Lockfiles contain integrity hashes for resolved components"
+    fail: "Lockfile lacks hashes where the ecosystem supports them"
+    unknown_if: "Ecosystem has no hash support in lockfile"
+    fix: "Use hash-pinned installs"
+  - id: SSDF.PW.4.4.04
+    ref: {task: PW.4.4, example: 4}
+    derivation: direct
+    title: "Components still maintained / not end-of-life"
+    scope: code
+    mode: assisted
+    severity: low
+    inputs: ["registry metadata of direct dependencies", "archived/deprecated flags"]
+    pass: "No direct dependency flagged deprecated/archived/EOL, or each has a plan (PW.4.4 example 5)"
+    fail: "Unplanned deprecated/archived/EOL dependency"
+    unknown_if: "Registry data unreachable"
+    fix: "Replace or document a plan of action"
+  - id: SSDF.PW.5.1.01
+    ref: {task: PW.5.1, example: 7}
+    derivation: direct
+    title: "Linters/formatters standardize code style"
+    scope: code
+    mode: auto
+    severity: low
+    inputs: ["linter/formatter config files", "CI or pre-commit steps running them"]
+    pass: "Configured and enforced in CI or pre-commit"
+    fail: "No configuration for a detected language"
+    unknown_if: "Language not recognized"
+    fix: "Add and enforce linter/formatter"
+  - id: SSDF.PW.5.1.02
+    ref: {task: PW.5.1, example: "1-4,8"}
+    derivation: direct
+    title: "Secure coding practices followed in source (input/output handling, unsafe functions, error handling, logging)"
+    scope: code
+    mode: manual
+    severity: info
+    question: "Which secure coding practices are required for this language/environment, and is there evidence they are followed?"
+    evidence_expected: "Organization secure coding standard; review or analysis results"
+  - id: SSDF.PW.6.1.01
+    ref: {task: PW.6.1, example: 1}
+    derivation: direct
+    title: "Compiler, interpreter and build tool versions are pinned and current"
+    scope: pipeline
+    mode: assisted
+    severity: low
+    inputs: ["toolchain version files (.nvmrc, .tool-versions, go.mod go directive, Dockerfile FROM, setup-* action versions)"]
+    pass: "Versions are explicit and within the supported range"
+    fail: "Unpinned, or an unsupported/EOL version"
+    unknown_if: "Support status cannot be verified"
+    fix: "Pin and update on a schedule"
+  - id: SSDF.PW.6.2.01
+    ref: {task: PW.6.2, example: "1,2,4"}
+    derivation: direct
+    title: "Compiler/build hardening configured"
+    scope: pipeline
+    mode: assisted
+    severity: medium
+    applicable_if: "Repo compiles native code or uses a build tool with security options"
+    inputs: ["build files (Makefile, CMake, build.gradle, Cargo.toml, etc.)", "flags for warnings, warnings-as-errors, memory randomization/hardening"]
+    pass: "Security-relevant warnings enabled and hardening options configured as per org-approved settings"
+    fail: "No such configuration found"
+    unknown_if: "Org-approved configuration not provided"
+    fix: "Adopt approved configuration as config-as-code and verify in CI"
+  - id: SSDF.PW.7.2.01
+    ref: {task: PW.7.2, example: 4}
+    derivation: direct
+    title: "Static analysis runs automatically"
+    scope: pipeline
+    mode: auto
+    severity: medium
+    inputs: ["code scanning default setup or workflow with CodeQL/other SAST", "GET /repos/{o}/{r}/code-scanning/analyses"]
+    pass: "SAST runs on PRs and/or pushes to the default branch"
+    fail: "No SAST configured"
+    unknown_if: "Settings unreadable"
+    fix: "Enable code scanning or add a SAST step"
+  - id: SSDF.PW.7.2.02
+    ref: {task: PW.7.2, example: 1}
+    derivation: direct
+    title: "Peer review required before merge"
+    scope: repo
+    mode: auto
+    severity: medium
+    params: {min_approvals: 1}
+    inputs: ["default-branch protection: required approving review count"]
+    pass: "Approvals required >= min_approvals"
+    fail: "Fewer, or none"
+    unknown_if: "Protection unreadable"
+    fix: "Require approving reviews"
+  - id: SSDF.PW.7.2.03
+    ref: {task: PW.7.2, example: 8}
+    derivation: inferred
+    title: "SAST findings are triaged"
+    scope: code
+    mode: auto
+    severity: medium
+    params: {triage_sla_days: null}
+    inputs: ["GET /repos/{o}/{r}/code-scanning/alerts?state=open"]
+    pass: "No open alert untriaged beyond the SLA"
+    fail: "Alerts beyond SLA"
+    unknown_if: "SLA is null or alerts unreadable"
+    fix: "Triage, fix or dismiss with reason"
+  - id: SSDF.PW.8.2.01
+    ref: {task: PW.8.2, example: 2}
+    derivation: direct
+    title: "Automated tests run in CI, including security-focused tests where applicable"
+    scope: pipeline
+    mode: assisted
+    severity: low
+    inputs: ["test workflow triggers", "DAST/fuzz/security test steps", "regression tests for fixed vulnerabilities (example 3)"]
+    pass: "Tests run on PRs; security tests/DAST/fuzzing present where the app type warrants"
+    fail: "No automated tests in CI"
+    unknown_if: "Application type unclear"
+    fix: "Add tests; add regression tests for each fixed vulnerability"
+  - id: SSDF.PW.9.2.01
+    ref: {task: PW.9.2, example: 4}
+    derivation: direct
+    title: "Secure default configuration documented and stored as code"
+    scope: repo
+    mode: assisted
+    severity: low
+    inputs: ["default config files", "docs listing each setting's purpose, default, security relevance"]
+    pass: "Defaults are versioned and each security setting is documented"
+    fail: "Defaults undocumented or insecure"
+    unknown_if: "Config generated at deploy time elsewhere"
+    fix: "Document and version defaults"
+
+  # ---------- RV: Respond to Vulnerabilities ----------
+  - id: SSDF.RV.1.2.01
+    ref: {task: RV.1.2, example: 1}
+    derivation: direct
+    title: "Analysis/testing runs on a schedule, not only on change"
+    scope: pipeline
+    mode: auto
+    severity: low
+    inputs: ["on.schedule (cron) in SAST/SCA workflows"]
+    pass: "Scheduled scan exists"
+    fail: "Scans run only on push/PR"
+    unknown_if: "No scan workflows"
+    fix: "Add a scheduled scan"
+  - id: SSDF.RV.1.3.01
+    ref: {task: RV.1.3, example: 1}
+    derivation: direct
+    title: "Vulnerability disclosure policy is published"
+    scope: repo
+    mode: auto
+    severity: medium
+    inputs: ["SECURITY.md | .github/SECURITY.md | docs/SECURITY.md"]
+    pass: "File exists and names a reporting channel and expected handling"
+    fail: "Missing or no channel"
+    unknown_if: "Repo files unreadable"
+    fix: "Add SECURITY.md"
+  - id: SSDF.RV.1.3.02
+    ref: {task: RV.1.3, example: 1}
+    derivation: inferred
+    title: "Private vulnerability reporting enabled"
+    scope: repo
+    mode: auto
+    severity: low
+    inputs: ["GET /repos/{o}/{r}/private-vulnerability-reporting"]
+    pass: "enabled is true"
+    fail: "enabled is false"
+    unknown_if: "Endpoint unavailable"
+    fix: "Enable private vulnerability reporting"
+  - id: SSDF.RV.2.2.01
+    ref: {task: RV.2.2, example: 3}
+    derivation: direct
+    title: "Security advisories published for fixed vulnerabilities"
+    scope: repo
+    mode: assisted
+    severity: info
+    inputs: ["GET /repos/{o}/{r}/security-advisories", "CHANGELOG security entries"]
+    pass: "Fixed vulnerabilities have advisories with affected versions and fix instructions"
+    fail: "Fixes shipped silently"
+    unknown_if: "No known vulnerabilities fixed"
+    fix: "Publish advisories"
+
+manual_questions:
+  - {id: SSDF.PO.1.1.M, task: PO.1.1, question: "Are security requirements for dev infrastructure and processes documented and reviewed at least annually (org-defined)?", evidence: "Policy document, review date"}
+  - {id: SSDF.PO.1.2.M, task: PO.1.2, question: "Are security requirements for the software, archive/retention and end-of-life policies, and an exception process defined?", evidence: "Policies, exception register"}
+  - {id: SSDF.PO.1.3.M, task: PO.1.3, question: "Are security requirements, attestations and provenance demanded from third-party suppliers?", evidence: "Contracts, supplier attestations"}
+  - {id: SSDF.PO.2.1.M, task: PO.2.1, question: "Are SDLC security roles, security champions and code owners defined and reviewed?", evidence: "Role matrix"}
+  - {id: SSDF.PO.2.2.M, task: PO.2.2, question: "Is role-based security training planned, delivered and measured?", evidence: "Training plan and records"}
+  - {id: SSDF.PO.2.3.M, task: PO.2.3, question: "Is there an accountable leader and visible management commitment?", evidence: "Appointment, communications"}
+  - {id: SSDF.PO.3.1.M, task: PO.3.1, question: "Are mandatory tools per toolchain defined, with data formats and signed logs?", evidence: "Toolchain standard"}
+  - {id: SSDF.PO.4.1.M, task: PO.4.1, question: "Are security criteria (KPIs/KRIs, Definition of Done) defined and tracked?", evidence: "Criteria document, dashboards"}
+  - {id: SSDF.PO.4.2.M, task: PO.4.2, question: "Is check data gathered automatically and protected from alteration?", evidence: "Pipeline design, access controls"}
+  - {id: SSDF.PO.5.1.M, task: PO.5.1, question: "Are dev/build/test/distribution environments separated, monitored, and access-controlled?", evidence: "Network design, access logs"}
+  - {id: SSDF.PO.5.2.M, task: PO.5.2, question: "Are development endpoints hardened with MFA and least privilege?", evidence: "Hardening baseline, MDM reports"}
+  - {id: SSDF.PW.1.3.M, task: PW.1.3, question: "Does the software use standardized logging, identity and access services instead of proprietary ones?", evidence: "Architecture docs"}
+  - {id: SSDF.PW.4.2.M, task: PW.4.2, question: "Are in-house shared components maintained under the SDLC with secure configs?", evidence: "Component repo, versioning policy"}
+  - {id: SSDF.PW.7.1.M, task: PW.7.1, question: "Is there a policy for when code review and code analysis are required?", evidence: "Policy"}
+  - {id: SSDF.PW.8.1.M, task: PW.8.1, question: "Is there a policy for which executable-code tests are required, by software stage?", evidence: "Test policy"}
+  - {id: SSDF.PW.9.1.M, task: PW.9.1, question: "Is a secure configuration baseline defined and tested?", evidence: "Baseline document, test results"}
+  - {id: SSDF.RV.1.3.M, task: RV.1.3, question: "Is there a PSIRT, a response playbook, and periodic exercises?", evidence: "Playbook, exercise records"}
+  - {id: SSDF.RV.2.1.M, task: RV.2.1, question: "Is each vulnerability recorded and risk-rated (exploitability, impact)?", evidence: "Issue tracker records"}
+  - {id: SSDF.RV.3.M, task: "RV.3.1-RV.3.4", question: "Are root causes analyzed, patterns tracked, similar bugs hunted, and the SDLC updated?", evidence: "RCA records, SDLC change log"}

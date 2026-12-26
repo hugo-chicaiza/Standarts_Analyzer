@@ -1,0 +1,12 @@
+{
+  "name": "devsecops-local",
+  "description": "Local marketplace for the portable DevSecOps assessment kit",
+  "owner": { "name": "DevSecOps Kit maintainers" },
+  "plugins": [
+    {
+      "name": "devsecops",
+      "source": "./devsecops",
+      "description": "Evidence-based DevSecOps assessment: scanners + specialist agents + adversarial verification + tracked findings register"
+    }
+  ]
+}

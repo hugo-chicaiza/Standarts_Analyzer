@@ -1,0 +1,15 @@
+# Licensed standard text (PCI SSC, regulations...) is never committed or distributed with the kit.
+# Only the folder's README and the format spec are versioned; each user installs their own copies.
+devsecops/ExternalLibraries/*
+!devsecops/ExternalLibraries/README.md
+
+# local tooling and caches
+.tools/
+__pycache__/
+*.pyc
+
+# private history and local scan output
+_archive/
+.devsecops/
+*.tmp
+.env*

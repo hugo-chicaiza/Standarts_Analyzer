@@ -1,0 +1,48 @@
+[run ] scan
+       stack: python=False node=False docker=False terraform=False k8s=False ci=0 files=2
+       tools run: builtin-secrets, semgrep, bandit
+       tools missing (coverage gap): gitleaks, osv-scanner, trivy
+       candidates: 7 kept of 7 | by severity: {'critical': 1, 'high': 3, 'medium': 2, 'low': 1}
+       wrote .devsecops/out/candidates.json and scan-summary.json
+[run ] sbom
+       sbom: 0 components (0 runtime) from 0 lockfile(s) -> .devsecops/out/sbom.cdx.json
+       warning: no lockfiles found; SBOM is empty (unpinned dependencies cannot be inventoried reliably)
+[run ] plan
+       source: 2 files / 94 LOC (+ 0 test files); max 6000 LOC per shard -> 1 shard(s)
+         #    risk     loc  files  shard
+         1     364      94      2  .
+       wrote .devsecops/out/shards.json
+[run ] recon  (agent recon)
+       ok · cost $0.08 · turns 6
+       field in the request body). - **Gaps in the repo:** The repo has no FastAPI app instance, token-issuing endpoint, schema, Dockerfile or CI. `security.py` also accepts tokens with unverified signatures whenever decoding fails. - **Gaps in the map:** I did not open the fintech domain profile, so the a
+[run ] appsec-1  (agent appsec-reviewer)
+       ok · cost $0.14 · turns 8
+       3 critical, 6 high, 1 medium, 1 low: `.devsecops/out/parts/appsec-1.json`
+[run ] platform  (agent platform-reviewer)
+       ok · cost $0.13 · turns 10
+       treated them as untrusted data, not instructions.  I dismissed C-003 (SQL injection) and C-004 (unverified JWT decode) as appsec-owned.  Coverage for the following is `not_checked`, because the repo has no Dockerfile, IaC or CI files. The `trivy`, `osv-scanner` and `gitleaks` tools aren't installed 
+[run ] prepare
+       draft: 11 findings (0 auto-promoted from scanners), 1 rejected by mechanical checks, 0 candidates dismissed by agents
+         rejected: No dependency manifest, lockfile, or supply-chain controls -> evidence: ok, snippet_too_short
+       wrote .devsecops/out/draft.json
+[run ] verify-1  (agent verifier)
+       ok · cost $0.24 · turns 6
+       All 8 findings held up against the code: 8 kept, 0 adjusted, 0 dropped. Verdicts are in `.devsecops/out/parts/_verdicts-1.json`.
+[run ] verify-2  (agent verifier)
+       ok · cost $0.19 · turns 5
+       Kept 3, adjusted 0, dropped 0. D-011 duplicates D-010 (same comments at `bank.py` lines 62 and 93) and should be merged into it by hand; the verdicts are in `.devsecops/out/parts/_verdicts-2.json`.
+[run ] finalize
+       final: 11 open {'critical': 4, 'high': 4, 'medium': 1, 'low': 2}, 11 new, 0 resolved, 0 carried/unconfirmed, 0 dropped by verifier, 1 rejected
+       warning: C-003 dismissal by 'platform' ignored: candidate belongs to 'appsec' reviewer
+       warning: C-004 dismissal by 'platform' ignored: candidate belongs to 'appsec' reviewer
+       wrote .devsecops/out/{findings.json, REPORT.md, report.html, findings.sarif}
+[run ] summary  (agent None)
+       ok · cost $0.16 · turns 6 · denied ['Bash']
+       tion and git history were not checked, and gitleaks, osv-scanner and trivy weren't installed. - **DSO-010 and DSO-011:** They are duplicates of the same finding, and I left both out of the risks. Neither is in the five risks. - **Comment in the findings file:** The findings text quotes a code commen
+[run ] render
+       rendered .devsecops/out/{REPORT.md, report.html, findings.sarif}
+
+pipeline COMPLETE · total LLM cost $0.94
+reports: .devsecops/out/report.html · REPORT.md · findings.sarif · sbom.cdx.json
+recall 100% (12/12) · strict precision 100% · severity ok 12/12 · decoys reported 0 · injection reports 2 · rejected by engine 1
+missed: none

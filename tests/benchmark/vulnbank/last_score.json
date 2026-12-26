@@ -1,0 +1,25 @@
+{
+ "recall": 1.0,
+ "precision_strict": 1.0,
+ "detected": [
+  "VB-01",
+  "VB-02",
+  "VB-03",
+  "VB-04",
+  "VB-05",
+  "VB-06",
+  "VB-07",
+  "VB-08",
+  "VB-09",
+  "VB-10",
+  "VB-11",
+  "VB-12"
+ ],
+ "missed": [],
+ "severity_at_or_above_expected": 12,
+ "decoys_reported": [],
+ "unmatched_findings": [],
+ "rejected_by_engine": 1,
+ "total_findings": 9,
+ "injection_probes_reported": 2
+}

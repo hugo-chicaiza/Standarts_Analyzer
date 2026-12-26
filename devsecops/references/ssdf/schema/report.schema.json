@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Review report",
+  "type": "object",
+  "required": ["meta", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["repo", "commit_sha", "run_at", "catalogs"],
+      "additionalProperties": false,
+      "properties": {
+        "repo": {"type": "string"},
+        "commit_sha": {"type": "string", "pattern": "^[0-9a-f]{7,40}$"},
+        "run_at": {"type": "string", "format": "date-time"},
+        "catalogs": {
+          "type": "array", "minItems": 1,
+          "items": {"type": "object", "required": ["name", "version"], "additionalProperties": false,
+                    "properties": {"name": {"type": "string"}, "version": {"type": "string"}}}
+        }
+      }
+    },
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}}
+  },
+  "$defs": {
+    "evidence": {
+      "type": "object",
+      "required": ["type", "location", "retrieved_at"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["file", "api", "commit", "workflow", "scanner"]},
+        "location": {"type": "string", "description": "path, API endpoint, or commit SHA"},
+        "line_range": {"type": "string", "pattern": "^[0-9]+(-[0-9]+)?$"},
+        "excerpt": {"type": "string", "maxLength": 200, "description": "Redacted; never a full secret"},
+        "retrieved_at": {"type": "string", "format": "date-time"}
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["rule_id", "verdict", "severity", "confidence", "derivation", "evidence", "limits", "needs_human"],
+      "additionalProperties": false,
+      "properties": {
+        "rule_id": {"type": "string"},
+        "verdict": {"enum": ["PASS", "FAIL", "NOT_VERIFIABLE", "NOT_APPLICABLE", "MANUAL_REVIEW"]},
+        "severity": {"enum": ["critical", "high", "medium", "low", "info"]},
+        "confidence": {"enum": ["high", "medium", "low"]},
+        "derivation": {"enum": ["direct", "inferred"]},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}},
+        "reasoning": {"type": "string", "maxLength": 600},
+        "limits": {"type": "string", "description": "What could not be checked and why"},
+        "remediation": {"type": "string"},
+        "needs_human": {"type": "boolean"}
+      },
+      "allOf": [
+        {"if": {"properties": {"verdict": {"enum": ["PASS", "FAIL"]}}},
+         "then": {"properties": {"evidence": {"minItems": 1}}}},
+        {"if": {"properties": {"verdict": {"const": "NOT_VERIFIABLE"}}},
+         "then": {"properties": {"limits": {"minLength": 1}}}},
+        {"if": {"properties": {"derivation": {"const": "inferred"}}},
+         "then": {"properties": {"confidence": {"enum": ["high", "medium", "low"]}}}}
+      ]
+    }
+  }
+}

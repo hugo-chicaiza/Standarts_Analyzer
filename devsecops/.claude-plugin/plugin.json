@@ -1,0 +1,17 @@
+{
+  "name": "devsecops",
+  "displayName": "DevSecOps Kit",
+  "version": "0.2.0",
+  "description": "Portable, evidence-based DevSecOps assessment for any project. Swap .devsecops/PROJECT_CONTEXT.md per project.",
+  "author": {
+    "name": "DevSecOps Kit maintainers"
+  },
+  "license": "MIT",
+  "keywords": [
+    "security",
+    "devsecops",
+    "sast",
+    "threat-model",
+    "appsec"
+  ]
+}
