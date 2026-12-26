@@ -482,7 +482,7 @@ progreso está en `.devsecops/out/state.json`.
 
 | Flag | Efecto | Por defecto (`config.json`) |
 |---|---|---|
-| `--fresh` | Empieza de cero, ignorando el progreso guardado | — |
+| `--fresh` | Empieza de cero, ignorando el progreso guardado. Las salidas anteriores de los agentes pasan a `.devsecops/out/parts-<fecha>/` | — |
 | `--max-loc N` | Líneas de código por fragmento de revisión | `pipeline.max_loc` (3000) |
 | `--budget N` | Tope por paso de IA, en USD equivalentes | `pipeline.budget_per_step` (4) |
 | `--verify-batch N` | Hallazgos por lote del verificador | `pipeline.verify_batch` (8) |

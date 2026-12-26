@@ -126,6 +126,15 @@ class Pipeline:
             tmp.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
             os.replace(tmp, self.state_path)
 
+    def archive_parts(self):
+        """prepare reads every part, so a fresh run must not see the previous ones. They are paid output: keep them."""
+        old = sorted((self.out / "parts").glob("*.json"))
+        if old:
+            dest = self.out / f"parts-{dt.datetime.now():%Y%m%d-%H%M%S-%f}"
+            dest.mkdir()
+            for p in old:
+                p.rename(dest / p.name)
+
     def done(self, name):
         return self.state["stages"].get(name, {}).get("status") == "done"
 
@@ -259,8 +268,7 @@ class Pipeline:
         a = self.a
         if a.fresh:
             if not (a.asvs_only or a.standards_only or a.dry_run):
-                for old in (self.out / "parts").glob("*.json"):  # prepare reads every part: drop the previous run's
-                    old.unlink()
+                self.archive_parts()
             self.save()
         steps_ok = (self.py("scan", "scan.py", ".") and self.py("sbom", "sbom.py", ".")
                     and self.py("ssdf", "ssdf.py", ".", *(["--no-api"] if a.no_api else []))

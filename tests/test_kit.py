@@ -277,6 +277,8 @@ class FindingsTests(unittest.TestCase):
         r = self.prep_final([finding()])
         self.assertEqual(r["stats"]["open"], 1)
         self.assertEqual(r["findings"][0]["id"], "DSO-001")
+        self.assertFalse(r["findings"][0]["verified_by_agent"])
+        self.assertIn("Not reviewed by the AI verifier", r["findings"][0]["verification"])
 
     def test_enum_synonyms_normalized(self):  # real-project run: reviewer wrote "authorization"/"logging"
         r = self.prep_final([finding(category="Authorization", type="vuln", confidence="High", severity="Critical")])
@@ -1009,6 +1011,15 @@ class PipelineSchedulingTests(unittest.TestCase):
                 self.assertTrue(pipe.run())
             self.assertEqual(sent, expected)
             self.assertFalse(stale.exists())
+
+    def test_fresh_archives_previous_parts(self):
+        out = self.p.root / ".devsecops" / "out"
+        (out / "parts" / "appsec-17.json").write_text("{}", encoding="utf-8")
+        pipe = self.make(fresh=True)
+        with mock.patch.object(pipe, "py", lambda *a: False), mock.patch.object(pipe, "dast_step", lambda: True):
+            pipe.run()
+        self.assertFalse((out / "parts" / "appsec-17.json").exists())
+        self.assertEqual(len(list(out.glob("parts-*/appsec-17.json"))), 1)
 
     def test_usage_limit_stops_when_waiting_is_disabled(self):
         calls = self.fake(lambda name, n: self.LIMIT)
