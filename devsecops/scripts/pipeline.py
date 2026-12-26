@@ -11,7 +11,7 @@ and does not cancel its siblings; on a claude.ai usage limit the pipeline sleeps
 
 Usage (from anywhere):
   python pipeline.py <project> [--fresh] [--asvs-only|--no-asvs] [--standards-only|--no-standards] [--max-loc 6000] [--budget 4] [--verify-batch 8]
-         [--jobs 4] [--verify-scope high|all] [--max-wait-hours 6] [--model-review sonnet] [--model-verify opus] [--dry-run]
+         [--incremental] [--jobs 4] [--verify-scope high|all] [--max-wait-hours 6] [--model-review sonnet] [--model-verify opus] [--dry-run]
 Stages: scan, sbom, ssdf (supply-chain controls, no LLM), plan, recon, appsec-<n> (one per shard), platform, [asvs-plan, asvs-<chapter>-<n>, asvs-score], [std-<pack>-plan, std-<pack>-<group>-<n>],
         prepare, verify-<n> (batches), finalize, summary, [std-<pack>-score], render.  Re-running without --fresh skips stages already marked done.
 """
@@ -31,7 +31,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parent
 sys.path.insert(0, str(HERE))
+import incremental  # noqa: E402
 from scan import safe_dir  # noqa: E402
+
+# changes that the platform reviewer has to look at: CI, containers, IaC, configuration, dependencies
+PLATFORM_PATHS = re.compile(
+    r"(^|/)(\.github|\.gitlab|k8s|kubernetes|helm|charts|terraform|infra|deploy)/|(^|/)(Dockerfile|docker-compose|Caddyfile|"
+    r"nginx|\.env|\.gitlab-ci|CODEOWNERS|SECURITY\.md)|\.(tf|ya?ml|toml|ini|conf|cfg|lock)$|"
+    r"(^|/)(package(-lock)?\.json|requirements[\w-]*\.txt|go\.(mod|sum)|pom\.xml|build\.gradle)$", re.I)
 
 PY = sys.executable
 LLM_TOOLS = "Read,Grep,Glob,Write"
@@ -101,6 +108,8 @@ class Pipeline:
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.resume_at = 0.0  # epoch: no step starts before this while a usage limit is active
+        self.baseline_path = self.out / "baseline.json"
+        self.changed = None  # list of changed paths on an incremental code review, None on a full one
         models = {"recon": "opus", "review": "opus", "asvs": "opus", "verify_high": "opus", "verify_other": "opus",
                   "summary": "opus"}
         if isinstance(self.cfg.get("models"), dict):
@@ -126,9 +135,49 @@ class Pipeline:
             tmp.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
             os.replace(tmp, self.state_path)
 
+    def candidates(self) -> list:
+        return [c for name in ("candidates.json", "dast-candidates.json")
+                for c in self._load(self.out / name, []) or [] if isinstance(c, dict)]
+
+    @staticmethod
+    def candidate_key(c: dict) -> str:
+        return f"{c.get('tool')}|{c.get('rule')}|{c.get('file')}"
+
+    def start_run(self):
+        """Decide full or incremental, and whether saved stages belong to this run."""
+        a = self.a
+        if a.dry_run or a.asvs_only or a.standards_only:
+            if a.fresh:
+                self.save()
+            return
+        snap = incremental.snapshot(self.root)
+        base = self._load(self.baseline_path, {})
+        mode, identity = "full", ""
+        if a.incremental:
+            if not isinstance(base.get("files"), dict):
+                print("[info] no baseline yet (no completed run with this version): running a full assessment")
+            else:
+                delta = incremental.changed(base["files"], snap)
+                if len(incremental.relevant(delta)) > incremental.MAX_CHANGED_SHARE * max(len(snap), 1):
+                    print(f"[info] {len(delta)} files changed, too many for an incremental run: running a full assessment")
+                else:
+                    mode, identity, self.changed = "incremental", incremental.digest(base["files"], snap), delta
+                    print(f"[info] incremental since {base.get('date')}: {len(delta)} changed path(s)")
+        other_run = self.state.get("mode", "full") != mode or (mode == "incremental" and self.state.get("identity") != identity)
+        if a.fresh or other_run:
+            self.archive_parts()
+            self.state = {"stages": {}, "started": now()}
+        self.state.update(mode=mode, identity=identity)
+        self.state.setdefault("snapshot", snap)  # what this run audits: a resumed run keeps the original one
+        inventory = self.out / "inventory.md"
+        if mode == "incremental" and inventory.exists():  # scan.py clears it; an incremental run reuses it
+            (self.out / "inventory.previous.md").write_bytes(inventory.read_bytes())
+        self.save()
+
     def archive_parts(self):
         """prepare reads every part, so a fresh run must not see the previous ones. They are paid output: keep them."""
         old = sorted((self.out / "parts").glob("*.json"))
+        old += [p for p in [self.out / "trace.jsonl"] if p.exists()]  # measured coverage is per run
         if old:
             dest = self.out / f"parts-{dt.datetime.now():%Y%m%d-%H%M%S-%f}"
             dest.mkdir()
@@ -266,42 +315,55 @@ class Pipeline:
     # ------------------------------------------------------------- the plan
     def run(self):
         a = self.a
-        if a.fresh:
-            if not (a.asvs_only or a.standards_only or a.dry_run):
-                self.archive_parts()
-            self.save()
+        self.start_run()
         steps_ok = (self.py("scan", "scan.py", ".") and self.py("sbom", "sbom.py", ".")
                     and self.py("ssdf", "ssdf.py", ".", *(["--no-api"] if a.no_api else []))
                     and self.dast_step()
-                    and self.py("plan", "plan.py", ".", "--max-loc", str(self.max_loc)))
+                    and self.plan_step())
         if not steps_ok:
             return self.finish(False)
         shards = self._load(self.out / "shards.json", {})
-        scopes = ["full"] if shards.get("single_pass_ok", True) else [s["scope"] for s in shards.get("shards", [])]
+        inc = self.changed is not None
+        scopes = ["full"] if not inc and shards.get("single_pass_ok", True) else [s["scope"] for s in shards.get("shards", []) if not inc or s.get("files")]
+        seen = set(self._load(self.baseline_path, {}).get("candidates", []))
+        new_hits = sorted({str(c.get("file")) for c in self.candidates()
+                           if c.get("file") and (self.candidate_key(c) not in seen or c.get("tool") == "dast")}) if inc else []
+        only_note = (" These files changed since the last audit. Report problems in them or CAUSED by them, even when the "
+                     "effect shows in unchanged code: read callers and dependents as needed.") if inc else \
+            " Code outside these prefixes is context only — do not report on it."
+
         self.state["shards"] = scopes
         self.save()
 
-        if not self.llm("recon", "recon", "Map the attack surface for scope: full. Write .devsecops/out/inventory.md. "
-                        "Keep it under 150 lines; mark directories you did not explore.", self.out / "inventory.md",
-                        model=self.models["recon"]):
+        previous = self.out / "inventory.previous.md"
+        if inc and previous.exists() and not (self.out / "inventory.md").exists():
+            (self.out / "inventory.md").write_bytes(previous.read_bytes())
+        if inc and (self.out / "inventory.md").exists():
+            print("[skip] recon (incremental: reusing inventory.md)")
+        elif not self.llm("recon", "recon", "Map the attack surface for scope: full. Write .devsecops/out/inventory.md. "
+                          "Keep it under 150 lines; mark directories you did not explore.", self.out / "inventory.md",
+                          model=self.models["recon"]):
             return self.finish(False)
         reviews = []
         for i, scope in enumerate(scopes, 1):
             name = f"appsec-{i}"
             reviews.append(((name, "appsec-reviewer",
-                             f"Review shard {i}/{len(scopes)}. In-scope path prefixes: {scope}. Code outside these "
-                             f"prefixes is context only — do not report on it. Write your output to "
+                             f"Review shard {i}/{len(scopes)}. In-scope path prefixes: {scope}.{only_note} Write your output to "
                              f".devsecops/out/parts/{name}.json (exactly this file name). Use dismissed_candidates only "
                              f"for candidates whose file is in scope.", self.out / "parts" / f"{name}.json"),
                             {"model": self.models["review"]}))
-        reviews.append((("platform", "platform-reviewer", "Review the platform scope (CI/CD, IaC, containers, config, "
+        platform = [(("platform", "platform-reviewer", "Review the platform scope (CI/CD, IaC, containers, config, "
                         "dependencies, secrets). Controls already decided deterministically are in "
                         ".devsecops/out/ssdf.json (pinned actions, workflow token permissions, branch protection, signing, "
                         "secret scanning settings, lockfiles/hashes, SBOM/provenance, SECURITY.md, scheduled scans, SAST/SCA "
                         "presence): do NOT re-check or re-report those. Spend effort on what scripts cannot judge: runtime "
                         "configuration, CI script injection, container/IaC risks, triage of dependency CVEs and secrets. "
                         "Write .devsecops/out/parts/platform.json.",
-                        self.out / "parts" / "platform.json"), {"model": self.models["review"]}))
+                        self.out / "parts" / "platform.json"), {"model": self.models["review"]})]
+        if not inc or any(PLATFORM_PATHS.search(p) for p in self.changed + new_hits):
+            reviews += platform
+        else:
+            print("[skip] platform (no CI, infrastructure, configuration or dependency change)")
         if not self.llm_group(reviews):
             return self.finish(False)
         asvs_on = (self.root / ".devsecops" / "requirements" / "asvs-profile.md").exists() and not a.no_asvs
@@ -317,7 +379,16 @@ class Pipeline:
         if a.standards_only:
             ok = all(self.py(f"std-{pk}-score", "standards.py", "score", pk, ".") for pk in packs)
             return self.finish(ok and self.py("render", "findings.py", "render", "."))
-        if not self.py("prepare", "findings.py", "prepare", ".", "--scope", "full"):
+        scope_arg = "full"
+        if inc:
+            listed = self.out / "scope.txt"
+            listed.write_text("\n".join(sorted(set(self.changed) | set(new_hits))), encoding="utf-8")
+            scope_arg = f"@{listed}"
+        parts = self.out / "parts"
+        if not a.dry_run and not any(not p.name.startswith("_") for p in parts.glob("*.json")):
+            parts.mkdir(exist_ok=True)  # nothing to review: prepare still has to reconcile scanners and history
+            (parts / "incremental.json").write_text('{"findings": []}', encoding="utf-8")
+        if not self.py("prepare", "findings.py", "prepare", ".", "--scope", scope_arg):
             return self.finish(False)
         draft = self._load(self.out / "draft.json", {})
         # Token economy: scanner-deterministic findings (secrets, dependency CVEs) cannot be dropped by the verifier,
@@ -359,6 +430,17 @@ class Pipeline:
         ok = self.py("render", "findings.py", "render", ".")
         return self.finish(ok)
 
+    def plan_step(self) -> bool:
+        args = [".", "--max-loc", str(self.max_loc)]
+        if self.changed is not None:
+            listed = self.out / "changed-files.txt"
+            listed.write_text("\n".join(self.changed), encoding="utf-8")
+            args += ["--files", str(listed)]
+        return self.py("plan", "plan.py", *args)
+
+    def requirement_flags(self) -> list:
+        return ["--incremental"] if self.a.incremental else []
+
     def dast_step(self) -> bool:
         """DAST runs only when enabled and authorized in config.json; an unreachable target is recorded, not fatal."""
         d = self.cfg.get("dast") if isinstance(self.cfg.get("dast"), dict) else {}
@@ -386,18 +468,21 @@ class Pipeline:
 
     def asvs_verify(self) -> bool:
         """Verify the approved ASVS profile: deterministic split, then one short agent process per chapter batch."""
-        if not self.py("asvs-plan", "asvs.py", "plan", "."):
+        if not self.py("asvs-plan", "asvs.py", "plan", ".", *self.requirement_flags()):
             return False
         plan = self._load(self.out / "asvs-plan.json", {})
         lib = KIT / "references" / "asvs" / "5.0.0"
         steps = []
         for b in plan.get("batches", []):
-            ch_file = next((p.name for p in lib.glob(f"v{int(b['chapter'][1:]):02d}-*.md")), "")
+            ch_files = ", ".join((lib / p.name).as_posix() for ch in b["chapter"].split(",")
+                                 for p in lib.glob(f"v{int(ch[1:]):02d}-*.md"))
             steps.append(((b["name"], "asvs-verifier",
                            f"Verify these OWASP ASVS 5.0.0 requirements ({b['chapter']}; exact text in "
-                           f"{(lib / ch_file).as_posix()}): {', '.join(b['ids'])}. Write "
+                           f"{ch_files}): {', '.join(b['ids'])}. Write "
                            f".devsecops/out/parts/{b['name']}.json (exactly this name) with one verdict per id.",
                            self.out / "parts" / f"{b['name']}.json"), {"model": self.models["asvs"]}))
+            steps[-1] = ((steps[-1][0][0], steps[-1][0][1], steps[-1][0][2] + incremental.recheck_hint(b), steps[-1][0][3]),
+                         steps[-1][1])
         return self.llm_group(steps)
 
     def standard_packs(self) -> list:
@@ -410,7 +495,7 @@ class Pipeline:
 
     def standards_verify(self, pack: str) -> bool:
         """Verify one approved external-standard profile: deterministic split, then one agent process per batch."""
-        if not self.py(f"std-{pack}-plan", "standards.py", "plan", pack, "."):
+        if not self.py(f"std-{pack}-plan", "standards.py", "plan", pack, ".", *self.requirement_flags()):
             return False
         plan = self._load(self.out / f"std-{pack}-plan.json", {})
         lib = KIT / "ExternalLibraries" / pack
@@ -420,11 +505,15 @@ class Pipeline:
             steps.append(((b["name"], "standards-verifier",
                            f"Verify these requirements of pack {pack} (exact text in {files}): {', '.join(b['ids'])}. "
                            f"Profile: .devsecops/requirements/{pack}-profile.md. Write .devsecops/out/parts/{b['name']}.json "
-                           f"(exactly this name) with one verdict per id." + related_hint(b),
+                           f"(exactly this name) with one verdict per id." + related_hint(b) + incremental.recheck_hint(b),
                            self.out / "parts" / f"{b['name']}.json"), {"model": self.models["standards"]}))
         return self.llm_group(steps)
 
     def finish(self, ok):
+        if ok and not (self.a.dry_run or self.a.asvs_only or self.a.standards_only) and self.state.get("snapshot"):
+            self.baseline_path.write_text(json.dumps(
+                {"date": now(), "mode": self.state.get("mode"), "files": self.state["snapshot"],
+                 "candidates": sorted({self.candidate_key(c) for c in self.candidates()})}), encoding="utf-8")
         self.state["result"] = "complete" if ok else "incomplete"
         self.save()
         failed = [k for k, v in self.state["stages"].items() if v.get("status") == "failed"]
@@ -465,6 +554,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=None, help="minutes per LLM step (config: pipeline.timeout_minutes)")
     ap.add_argument("--model-review", default=None, help="model for recon/reviewers (default: agent's own)")
     ap.add_argument("--model-verify", default=None, help="model for verifier (default: agent's own)")
+    ap.add_argument("--incremental", action="store_true",
+                    help="audit only what changed since the last completed run; unaffected verdicts are carried over")
     ap.add_argument("--jobs", type=int, default=None, help="LLM steps in parallel (config: pipeline.jobs, default 4)")
     ap.add_argument("--verify-scope", choices=["high", "all"], default=None,
                     help="findings sent to the AI verifier (config: pipeline.verify_scope, default high = critical/high)")

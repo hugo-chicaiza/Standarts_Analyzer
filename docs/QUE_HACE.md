@@ -24,7 +24,7 @@ verificable y con historial:
 devsecops/                          (el plugin, igual para todos los proyectos)
 ├── skills/        comandos /devsecops:*  → init, asvs-profile, standards-profile, assess, review, threat-model, fix, report (+ core: reglas comunes)
 ├── agents/        recon, appsec-reviewer, platform-reviewer, asvs-verifier, standards-verifier, verifier   (IA, solo lectura)
-├── scripts/       scan, sbom, ssdf, dast, plan, asvs, standards, findings, pipeline            (Python, deterministas)
+├── scripts/       scan, sbom, ssdf, dast, plan, incremental, asvs, standards, findings, pipeline            (Python, deterministas)
 │                  guard, trace                                                          (hooks automáticos)
 ├── hooks/         activa guard (antes de cada acción) y trace (después de cada lectura)
 ├── references/    asvs/5.0.0 (texto oficial) · ssdf (catálogo NIST + contrato) · domains (7 perfiles) · checklists · esquema de hallazgos
@@ -69,6 +69,9 @@ devsecops/                          (el plugin, igual para todos los proyectos)
 
 Los pasos 7–8, los lotes de 9 y los de 11 se ejecutan en paralelo (`pipeline.jobs`), con reintento del paso fallido y
 reanudación automática al reiniciarse el límite de uso.
+
+Con `--incremental` solo se revisan los archivos cambiados desde `baseline.json`; los veredictos de requisitos no afectados
+se reutilizan desde `out/asvs-cache.json` y `out/std-<pack>-cache.json` (`scripts/incremental.py`, sin IA).
 
 Cada paso de IA es un proceso corto con un solo agente. Todo se comunica mediante archivos en `.devsecops/out/`, y el
 progreso queda en `state.json`, lo que permite reanudar después de una interrupción.

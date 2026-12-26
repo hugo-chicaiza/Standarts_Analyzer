@@ -685,7 +685,7 @@ def cmd_finalize(root: Path):
         warnings.append(f"human-owned inputs changed since previous run: {', '.join(changed)} (review the diff)")
     snaps = sorted(P["hist"].glob("run-*.json"))
     result = {
-        "meta": {"project": s(cfg.get("project"), 100) or root.name, "run_id": run_id, "scope": scope,
+        "meta": {"project": s(cfg.get("project"), 100) or root.name, "run_id": run_id, "scope": scope if len(scope) <= 200 else f"incremental: {len(prefixes)} paths",
                  "kit_version": KIT_VERSION, "tools_run": scan.get("tools_run", []),
                  "tools_missing": sorted((scan.get("tools_missing") or {}).keys()),
                  "tools_skipped": scan.get("tools_skipped", {}), "tools_failed": scan.get("tools_failed", {}),
@@ -1212,7 +1212,11 @@ def main():
     a = ap.parse_args()
     root = Path(a.project).resolve()
     if a.command == "prepare":
-        cmd_prepare(root, a.scope)
+        scope = a.scope
+        if scope.startswith("@"):  # one path per line (a long list does not fit a command line)
+            listed = [x for x in Path(scope[1:]).read_text(encoding="utf-8").splitlines() if x.strip()]
+            scope = ",".join(listed) or "__nothing_changed__"  # an empty scope would mean "full"
+        cmd_prepare(root, scope)
     elif a.command == "finalize":
         cmd_finalize(root)
     elif a.command == "render":

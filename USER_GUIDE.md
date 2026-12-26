@@ -482,6 +482,7 @@ progreso está en `.devsecops/out/state.json`.
 
 | Flag | Efecto | Por defecto (`config.json`) |
 |---|---|---|
+| `--incremental` | Audita solo lo que cambió desde la última corrida completada (ver abajo) | — |
 | `--fresh` | Empieza de cero, ignorando el progreso guardado. Las salidas anteriores de los agentes pasan a `.devsecops/out/parts-<fecha>/` | — |
 | `--max-loc N` | Líneas de código por fragmento de revisión | `pipeline.max_loc` (3000) |
 | `--budget N` | Tope por paso de IA, en USD equivalentes | `pipeline.budget_per_step` (4) |
@@ -500,6 +501,29 @@ progreso está en `.devsecops/out/state.json`.
 | `--no-api` | SSDF sin la API de GitHub | — |
 | `--llm-summary` | Resumen ejecutivo redactado por IA (por defecto lo arma Python) | — |
 | `--dry-run` | Muestra el plan sin ejecutar nada | — |
+
+### Repetir una auditoría: modo incremental
+
+```bash
+python "$KIT/scripts/pipeline.py" . --incremental
+```
+
+Necesita **una corrida completada antes** con esta versión (deja `.devsecops/out/baseline.json`). Compara la huella de cada
+archivo, así que incluye cambios sin commit.
+
+| Qué | Cuando cambió algo |
+|---|---|
+| Revisión de código (appsec) | Solo los archivos cambiados (y los problemas que causen en otros) |
+| Platform | Solo si cambió CI, infraestructura, configuración o dependencias |
+| Recon | Se reutiliza `inventory.md` |
+| Requisito ASVS o de pack: nada relevante cambió, o es un FAIL cuyo código sigue igual | Se reutiliza **sin IA** (`source: carried`) |
+| Requisito: cambió otro código de producción | Re-revisión corta, en lotes de 30 |
+| Requisito: cambió su evidencia, su texto, el perfil, `PROJECT_CONTEXT` o el agente | Verificación completa |
+
+- Sin cambios, no lanza ningún agente. Si cambió más del 40 % de los archivos, hace una corrida completa.
+- Documentación, imágenes y tests no invalidan veredictos.
+- **Límite:** un FAIL reutilizado puede haberse corregido desde otro archivo (por ejemplo, un middleware nuevo). Haz una
+  corrida completa (sin `--incremental`) antes de cada release.
 
 ---
 

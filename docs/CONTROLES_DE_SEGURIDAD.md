@@ -276,6 +276,10 @@ Solo se ejecuta si el proyecto tiene `.devsecops/requirements/<pack>-profile.md`
 
 Estas reglas las aplica **Python**, no la IA:
 
+- **Veredictos reutilizados (`--incremental`):** solo se reutiliza un veredicto si su texto, fila de perfil, contexto,
+  agente y archivos de evidencia no cambiaron y, para PASS, N/A o FAIL por ausencia, si no cambió ningún archivo de
+  producción. La evidencia reutilizada se vuelve a comprobar en el código. Un requisito no evaluado nunca se guarda.
+
 - **Alcance del verificador:** en el pipeline, por defecto revisa solo hallazgos altos y críticos. Todo hallazgo sin
   veredicto lleva `verified_by_agent: false` y la nota "Not reviewed by the AI verifier" en los reportes. Los veredictos
   de corridas anteriores se borran antes de verificar, porque los IDs de borrador se reutilizan.

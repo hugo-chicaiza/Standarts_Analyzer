@@ -610,7 +610,16 @@ def slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:24] or "x"
 
 
-def cmd_plan(pack: str, root: Path, batch: int = 12):
+def signatures(pack: str, root: Path, ids: list, rows: dict, lib: dict) -> dict:
+    import incremental
+    kit = Path(__file__).resolve().parents[1]
+    prompt = [(kit / p).read_text(encoding="utf-8") for p in ("agents/standards-verifier.md", "skills/core/SKILL.md")]
+    base = incremental.digest(prompt, ctx_hash(root), manifest_hash(pack))
+    return {i: incremental.digest(base, lib[i]["text"], rows[i]["status"], rows[i]["owner"], rows[i]["reason"]) for i in ids}
+
+
+def cmd_plan(pack: str, root: Path, batch: int = 12, incremental_run: bool = False):
+    import incremental
     errors, warnings, info = validate(pack, root)
     if errors:
         die(f"profile invalid; run standards.py validate {pack}")
@@ -629,6 +638,14 @@ def cmd_plan(pack: str, root: Path, batch: int = 12):
             why = "not verifiable in code per the pack" if not in_code else f"owner {r['owner'] or '?'} — evidence lives outside this repository"
             fixed.append({"id": i, "verdict": "MANUAL_REVIEW", "note": f"{st}; {why}",
                           "evidence_required": q["evidence_if_not_code"] if q["evidence_if_not_code"] not in ("", "n/a") else ""})
+    out = root / ".devsecops" / "out"
+    sigs = signatures(pack, root, [i for ids in agent.values() for i in ids], info["rows"], lib)
+    snap = incremental.snapshot(root)
+    carry, previous, touched = {}, {}, []
+    if incremental_run:
+        carry, previous, full, touched = incremental.split(incremental.load_cache(out / f"std-{pack}-cache.json"), sigs, snap)
+        agent = {g: [i for i in ids if i in full] for g, ids in agent.items()}
+        agent = {g: ids for g, ids in agent.items() if ids}
     batches = []
     for grp, ids in agent.items():
         n = -(-len(ids) // batch)
@@ -638,6 +655,8 @@ def cmd_plan(pack: str, root: Path, batch: int = 12):
             if part:
                 batches.append({"name": f"std-{pack}-{slug(grp)}-{k + 1}", "group": grp,
                                 "files": sorted({lib[i]["file"] for i in part}), "ids": part})
+    batches += [{**b, "group": "recheck", "files": sorted({lib[i]["file"] for i in b["ids"]})}
+                for b in incremental.recheck_batches(f"std-{pack}-recheck", previous, touched)]
     # Reuse: for requirements a reviewed crosswalk marks `equal`, hand the verifier the target's verdict and evidence
     # from this run so it confirms instead of searching from scratch. The verdict stays its own (score checks evidence).
     maps = [m for m in load_crosswalk(pack)[0] if m["rel"] == "equal"]
@@ -657,11 +676,13 @@ def cmd_plan(pack: str, root: Path, batch: int = 12):
         if rel:
             b["related"] = rel
             reused += len(rel)
-    out = root / ".devsecops" / "out"
     out.mkdir(parents=True, exist_ok=True)
     (out / f"std-{pack}-plan.json").write_text(json.dumps({"pack": pack, "gates": info["gates"], "batches": batches,
-                                                           "fixed": fixed, "warnings": warnings}, ensure_ascii=False, indent=1),
-                                               encoding="utf-8")
+                                                           "fixed": fixed, "warnings": warnings, "carried": carry,
+                                                           "signatures": sigs, "snapshot": snap},
+                                                          ensure_ascii=False, indent=1), encoding="utf-8")
+    if incremental_run:
+        print(f"{pack} incremental: {len(carry)} carried over · {len(previous)} to re-check")
     print(f"{pack} plan: {sum(len(b['ids']) for b in batches)} requirements to verify in code in {len(batches)} batches · "
           f"{len(fixed)} resolved without code (manual/N-A/needs_info)"
           + (f" · {reused} with an equivalent verdict to confirm (crosswalk)" if reused else ""))
@@ -775,6 +796,16 @@ def cmd_score(pack: str, root: Path):
         elif verdict == "NOT_APPLICABLE" and not searched and not good:
             verdict, note = "NOT_VERIFIABLE", f"NOT_APPLICABLE needs the searched locations (downgraded). {note}"
         results[i] = {"id": i, "verdict": verdict, "note": note, "evidence": checked, "searched": searched, "source": part}
+    for i, prev in plan.get("carried", {}).items():
+        results[i] = {**prev, "source": "carried",
+                      "evidence": [{**e, "check": "ok" if check_snippet_ev(e, root, "", require_loc=False) == "ok" else "failed"}
+                                   for e in prev.get("evidence", [])]}
+    expected = {**expected, **{i: "carried" for i in plan.get("carried", {})}}
+    if "signatures" in plan:
+        import incremental
+        assessed_now = set(raw) | set(plan.get("carried", {}))
+        incremental.save_cache(out / f"std-{pack}-cache.json", {i: results[i] for i in assessed_now},
+                               plan["signatures"], plan["snapshot"])
     xw = apply_crosswalk(pack, root, results, expected)
     xw["from_findings"] = apply_findings(pack, root, results)
     rows = []
@@ -976,6 +1007,7 @@ def main():
     ap.add_argument("--ids", default="")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--incremental", action="store_true")
     ap.add_argument("--by", default="")
     a = ap.parse_args()
     if a.command == "packs":
@@ -1005,7 +1037,7 @@ def main():
             die("--by <name/role> required")
         return cmd_approve(pack, root, a.by)
     if a.command == "plan":
-        return cmd_plan(pack, root)
+        return cmd_plan(pack, root, incremental_run=a.incremental)
     if a.command == "score":
         return cmd_score(pack, root)
     return cmd_export(pack, root, a.grc.strip().lower())

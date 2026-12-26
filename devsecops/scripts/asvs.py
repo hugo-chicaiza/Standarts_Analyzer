@@ -344,7 +344,16 @@ def code_owned(owner: str) -> bool:
     return bool({o.strip().upper() for o in owner.split(",")} & CODE_OWNERS)
 
 
-def cmd_plan(root: Path, batch: int = 14):
+def signatures(root: Path, ids: list, rows: dict, lib: dict) -> dict:
+    import incremental
+    kit = Path(__file__).resolve().parents[1]
+    prompt = [(kit / p).read_text(encoding="utf-8") for p in ("agents/asvs-verifier.md", "skills/core/SKILL.md")]
+    base = incremental.digest(prompt, ctx_hash(root))
+    return {i: incremental.digest(base, lib[i]["text"], rows[i]["status"], rows[i]["owner"], rows[i]["reason"]) for i in ids}
+
+
+def cmd_plan(root: Path, batch: int = 14, incremental_run: bool = False):
+    import incremental
     errors, warnings, info = validate(root)
     if errors:
         sys.exit("profile invalid; run asvs.py validate")
@@ -361,6 +370,14 @@ def cmd_plan(root: Path, batch: int = 14):
         else:  # delegated, or applicable but owned outside the repo (FE/Infra/Doc/IdP)
             fixed.append({"id": i, "verdict": "MANUAL_REVIEW",
                           "note": f"{st}; owner {r['owner'] or '?'} — evidence lives outside this repository"})
+    out = root / ".devsecops" / "out"
+    sigs = signatures(root, [i for ids in agent.values() for i in ids], info["rows"], lib)
+    snap = incremental.snapshot(root)
+    carry, previous, touched = {}, {}, []
+    if incremental_run:
+        carry, previous, full, touched = incremental.split(incremental.load_cache(out / "asvs-cache.json"), sigs, snap)
+        agent = {ch: [i for i in ids if i in full] for ch, ids in agent.items()}
+        agent = {ch: ids for ch, ids in agent.items() if ids}
     batches = []
     for ch, ids in agent.items():
         n = -(-len(ids) // batch)  # ceil: balanced batches, never a 1-item tail batch
@@ -369,10 +386,15 @@ def cmd_plan(root: Path, batch: int = 14):
             part = ids[k * size:(k + 1) * size]
             if part:
                 batches.append({"name": f"asvs-{ch}-{k + 1}".lower(), "chapter": ch, "ids": part})
-    out = root / ".devsecops" / "out"
+    # re-checks are light: batch them across chapters, or the number of agent processes would barely drop
+    batches += [{**b, "chapter": ",".join(sorted({lib[i]["chapter"].split()[0] for i in b["ids"]}, key=lambda c: int(c[1:])))}
+                for b in incremental.recheck_batches("asvs-recheck", previous, touched)]
     out.mkdir(parents=True, exist_ok=True)
     (out / "asvs-plan.json").write_text(json.dumps({"level": info["level"], "batches": batches, "fixed": fixed,
-                                                    "warnings": warnings}, indent=1), encoding="utf-8")
+                                                    "warnings": warnings, "carried": carry, "signatures": sigs,
+                                                    "snapshot": snap}, indent=1), encoding="utf-8")
+    if incremental_run:
+        print(f"asvs incremental: {len(carry)} carried over · {len(previous)} to re-check")
     print(f"asvs plan: {sum(len(b['ids']) for b in batches)} requirements to verify in code in {len(batches)} batches · "
           f"{len(fixed)} resolved without code (manual/N-A/needs_info)")
     for w in warnings:
@@ -416,6 +438,15 @@ def cmd_score(root: Path):
         elif verdict == "NOT_APPLICABLE" and not searched and not good:
             verdict, note = "NOT_VERIFIABLE", f"NOT_APPLICABLE needs the searched locations (downgraded). {note}"
         results[i] = {"id": i, "verdict": verdict, "note": note, "evidence": checked, "searched": searched, "source": src}
+    for i, prev in plan.get("carried", {}).items():
+        results[i] = {**prev, "source": "carried",
+                      "evidence": [{**e, "check": "ok" if check_snippet_ev(e, root, "", require_loc=False) == "ok" else "failed"}
+                                   for e in prev.get("evidence", [])]}
+    if "signatures" in plan:
+        import incremental
+        assessed_now = {i for i in expected if i in raw} | set(plan.get("carried", {}))
+        incremental.save_cache(out / "asvs-cache.json", {i: results[i] for i in assessed_now},
+                               plan["signatures"], plan["snapshot"])
     # runtime evidence (DAST) settles requirements that code review cannot (headers, TLS, cookies, exposed docs...)
     dast = {}
     try:
@@ -444,7 +475,8 @@ def cmd_score(root: Path):
               "totals": totals, "by_chapter": by_ch, "requirements": rows, "profile_warnings": plan.get("warnings", []),
               "summary": f"{totals['PASS']} PASS · {totals['FAIL']} FAIL of {assessed} verified in code; "
                          f"{totals['MANUAL_REVIEW']} need evidence outside the repo; {totals['NOT_VERIFIABLE']} not verifiable; "
-                         f"{totals['NOT_APPLICABLE']} not applicable — of {len(rows)} requirements in the L{plan['level']} profile"}
+                         f"{totals['NOT_APPLICABLE']} not applicable — of {len(rows)} requirements in the L{plan['level']} profile"
+                         + (f" ({len(plan['carried'])} carried over from the previous run)" if plan.get("carried") else "")}
     (out / "asvs.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     print("asvs: " + result["summary"])
 
@@ -474,6 +506,7 @@ def main():
     ap.add_argument("--chapter", default="")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--incremental", action="store_true")
     ap.add_argument("--by", default="")
     ap.add_argument("--profile", default="")
     ap.add_argument("--grc", default="ciso")
@@ -500,7 +533,7 @@ def main():
             sys.exit("--by <name/role> required")
         return cmd_approve(root, a.by)
     if a.command == "plan":
-        return cmd_plan(root)
+        return cmd_plan(root, incremental_run=a.incremental)
     if a.command == "export":
         return cmd_export(root, a.grc.strip().lower())
     return cmd_score(root)

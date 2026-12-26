@@ -935,7 +935,7 @@ class PipelineSchedulingTests(unittest.TestCase):
 
     def make(self, **kw):
         a = argparse.Namespace(**{**dict(fresh=False, max_loc=None, budget=None, verify_batch=None, timeout=None,
-                                         model_review=None, model_verify=None, dry_run=False, jobs=None, no_api=False, no_dast=True, no_asvs=True,
+                                         model_review=None, model_verify=None, dry_run=False, jobs=None, incremental=False, no_api=False, no_dast=True, no_asvs=True,
                                          no_standards=True, asvs_only=False, standards_only=False, llm_summary=False,
                                          verify_scope=None, max_wait_hours=None), **kw})
         pipe = self.m.Pipeline(self.p.root, a)
@@ -1025,6 +1025,130 @@ class PipelineSchedulingTests(unittest.TestCase):
         calls = self.fake(lambda name, n: self.LIMIT)
         self.assertFalse(self.make(jobs=1, max_wait_hours=0).llm_group(self.steps()[:1]))
         self.assertEqual(calls, ["s1"])  # no blind retry against an exhausted quota
+
+
+class IncrementalTests(unittest.TestCase):
+    """A repeat audit only pays for what changed, without silently keeping stale verdicts."""
+    SNIP = "row = db.execute(f\"SELECT * FROM accounts WHERE id = '{account_id}'\").fetchone()"
+
+    def setUp(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import pipeline
+        self.m = pipeline
+        self.p = Project()
+        self.addCleanup(shutil.rmtree, self.p.root, True)
+        self.root = self.p.root
+        self.out = self.root / ".devsecops" / "out"
+        (self.root / ".devsecops" / "PROJECT_CONTEXT.md").write_text("# ctx\n", encoding="utf-8")
+        (self.root / "app" / "other.py").write_text("def ping():\n    return \"pong from the health endpoint\"\n", encoding="utf-8")
+        for i in range(6):  # enough files for one change to stay below the "run it all" threshold
+            (self.root / "app" / f"mod{i}.py").write_text(f"def f{i}():\n    return {i}\n", encoding="utf-8")
+        self.assertEqual(run("asvs.py", "skeleton", str(self.root), "--level", "1").returncode, 0)
+        prof = self.root / ".devsecops" / "requirements" / "asvs-profile.md"
+        text = prof.read_text(encoding="utf-8")
+        for rid in ("1.2.4", "2.2.1"):
+            text, n = re.subn(rf"(?m)^\| {re.escape(rid)} \|.*$", f"| {rid} | L1 | applicable | BE | backend rule |", text)
+            self.assertEqual(n, 1)
+        prof.write_text(text, encoding="utf-8")
+        self.calls = []
+        self.fail_agents = set()
+
+    def fake_llm(self, pipe):
+        def llm(name, agent, prompt, expect, **kw):
+            if pipe.done(name) and expect.exists():
+                return True
+            self.calls.append((name, prompt))
+            if agent in self.fail_agents:
+                pipe.mark(name, "failed")
+                return False
+            expect.parent.mkdir(parents=True, exist_ok=True)
+            data = {"findings": []}
+            if name == "recon":
+                expect.write_text("inventory", encoding="utf-8")
+            else:
+                if name == "appsec-1" and not (self.out / "findings.json").exists():
+                    data = {"findings": [finding()]}
+                if agent == "asvs-verifier":
+                    ev = [{"file": "app/main.py", "line": 5, "snippet": self.SNIP}]
+                    ids = [i for i in ("1.2.4", "2.2.1") if i in prompt.split("Write")[0]]
+                    ids = ids or re.findall(r"(\d+\.\d+\.\d+) =", prompt)
+                    data = {"verdicts": [{"id": i, "verdict": "FAIL" if i == "1.2.4" else "PASS", "evidence":
+                                          ev if i == "1.2.4" else [{"file": "app/other.py", "line": 1,
+                                                                    "snippet": "def ping():\n    return \"pong from the health endpoint\""}]} for i in ids]}
+                expect.write_text(json.dumps(data), encoding="utf-8")
+            pipe.mark(name, "done")
+            return True
+        return llm
+
+    def audit(self, incremental=True):
+        self.calls = []
+        a = argparse.Namespace(fresh=False, max_loc=None, budget=None, verify_batch=None, timeout=None, model_review=None,
+                               model_verify=None, dry_run=False, jobs=1, verify_scope=None, max_wait_hours=None,
+                               incremental=incremental, no_api=True, no_dast=True, no_asvs=False, no_standards=True,
+                               asvs_only=False, standards_only=False, llm_summary=False)
+        pipe = self.m.Pipeline(self.root, a)
+        with mock.patch.object(pipe, "llm", self.fake_llm(pipe)):
+            ok = pipe.run()
+        return ok
+
+    def names(self):
+        return sorted(n for n, _ in self.calls)
+
+    def results(self):
+        asvs = json.loads((self.out / "asvs.json").read_text(encoding="utf-8"))
+        return {r["id"]: r for r in asvs["requirements"]}
+
+    def findings(self):
+        return json.loads((self.out / "findings.json").read_text(encoding="utf-8"))
+
+    def test_incremental_flow(self):
+        self.assertTrue(self.audit())  # no baseline yet: full
+        self.assertIn("recon", self.names())
+        self.assertIn("platform", self.names())
+        self.assertEqual(self.results()["2.2.1"]["verdict"], "PASS")
+        self.assertEqual(len(self.findings()["findings"]), 1)
+
+        self.assertTrue(self.audit())  # nothing changed: not a single agent
+        self.assertEqual(self.names(), [])
+        self.assertEqual((self.results()["1.2.4"]["verdict"], self.results()["2.2.1"]["verdict"]), ("FAIL", "PASS"))
+        self.assertEqual(self.results()["2.2.1"]["source"], "carried")
+        self.assertEqual([f["status"] for f in self.findings()["findings"]], ["open"])
+
+        (self.root / "app" / "new_endpoint.py").write_text("def admin():\n    return 'all'\n", encoding="utf-8")
+        self.assertTrue(self.audit())  # new code: review it, re-check the PASS, keep the untouched FAIL
+        self.assertEqual(self.names(), ["appsec-1", "asvs-recheck-r1"])
+        prompts = dict(self.calls)
+        self.assertIn("app/new_endpoint.py", prompts["appsec-1"])
+        self.assertNotIn("app/mod0.py", prompts["appsec-1"])
+        self.assertIn("RE-CHECK", prompts["asvs-recheck-r1"])
+        self.assertIn("v02-validation", prompts["asvs-recheck-r1"])
+        self.assertEqual(self.results()["1.2.4"]["source"], "carried")
+        self.assertEqual(self.results()["2.2.1"]["verdict"], "PASS")
+
+        (self.root / "app" / "other.py").write_text("def ping():\n    return \"changed\"\n", encoding="utf-8")
+        self.assertTrue(self.audit())  # the evidence of 2.2.1 changed: full verification
+        self.assertIn("asvs-v2-1", self.names())
+        self.assertEqual(self.results()["2.2.1"]["verdict"], "NOT_VERIFIABLE")  # old snippet no longer there
+
+        (self.root / "app" / "main.py").unlink()
+        self.assertTrue(self.audit())  # deleted file: its finding is resolved, not carried for ever
+        self.assertEqual([f for f in self.findings()["findings"] if f["status"] == "open"], [])
+        self.assertEqual(len(self.findings()["resolved_since_last_run"]), 1)
+
+    def test_interrupted_incremental_run_resumes(self):
+        self.assertTrue(self.audit())
+        (self.root / "app" / "mod1.py").write_text("def f1():\n    return 100\n", encoding="utf-8")
+        self.fail_agents = {"asvs-verifier"}
+        self.assertFalse(self.audit())
+        self.assertIn("appsec-1", self.names())
+        self.fail_agents = set()
+        self.assertTrue(self.audit())
+        self.assertEqual(self.names(), ["asvs-recheck-r1"])  # finished steps are not paid twice
+
+    def test_changed_requirement_definition_is_verified_again(self):
+        import incremental
+        cache = {"snapshots": {"s": {"a.py": "1"}}, "entries": {"x": {"signature": "old", "snapshot": "s", "result": {}}}}
+        self.assertEqual(incremental.split(cache, {"x": "new"}, {"a.py": "1"})[2], ["x"])
 
 
 class SsdfTests(unittest.TestCase):

@@ -76,6 +76,9 @@ Todos los archivos que puedes ajustar por proyecto, campo por campo. Las plantil
 
 Precedencia: **flags de `pipeline.py` > `config.json` > valores del kit**.
 
+El modo incremental se activa con `--incremental` (no tiene clave de configuración). Usa los mismos `exclude` de los
+escáneres para comparar archivos.
+
 ---
 
 ## PROJECT_CONTEXT.md
