@@ -164,11 +164,14 @@ class Pipeline:
                     mode, identity, self.changed = "incremental", incremental.digest(base["files"], snap), delta
                     print(f"[info] incremental since {base.get('date')}: {len(delta)} changed path(s)")
         other_run = self.state.get("mode", "full") != mode or (mode == "incremental" and self.state.get("identity") != identity)
-        if a.fresh or other_run:
+        # an incremental request only resumes its own unfinished run: a finished (or older-version) state audited other code
+        stale = a.incremental and (self.state.get("result") == "complete" or "snapshot" not in self.state)
+        if a.fresh or other_run or stale:
             self.archive_parts()
             self.state = {"stages": {}, "started": now()}
         self.state.update(mode=mode, identity=identity)
-        self.state.setdefault("snapshot", snap)  # what this run audits: a resumed run keeps the original one
+        if not self.state["stages"]:  # only a run that starts now audits these files; a resumed one keeps its own
+            self.state["snapshot"] = snap
         inventory = self.out / "inventory.md"
         if mode == "incremental" and inventory.exists():  # scan.py clears it; an incremental run reuses it
             (self.out / "inventory.previous.md").write_bytes(inventory.read_bytes())

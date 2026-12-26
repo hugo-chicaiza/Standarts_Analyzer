@@ -678,7 +678,7 @@ def cmd_plan(pack: str, root: Path, batch: int = 12, incremental_run: bool = Fal
             reused += len(rel)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"std-{pack}-plan.json").write_text(json.dumps({"pack": pack, "gates": info["gates"], "batches": batches,
-                                                           "fixed": fixed, "warnings": warnings, "carried": carry,
+                                                           "fixed": fixed, "warnings": warnings, "carried": carry, "previous": previous,
                                                            "signatures": sigs, "snapshot": snap},
                                                           ensure_ascii=False, indent=1), encoding="utf-8")
     if incremental_run:
@@ -755,6 +755,7 @@ def apply_findings(pack: str, root: Path, results: dict) -> int:
 
 
 def cmd_score(pack: str, root: Path):
+    import incremental
     from findings import check_snippet_ev, npath, to_int, is_comment_only
     out = root / ".devsecops" / "out"
     try:
@@ -777,6 +778,8 @@ def cmd_score(pack: str, root: Path):
                 raw[v["id"]] = v
     for i, part in expected.items():
         v = raw.get(i, {})
+        if v:
+            v = incremental.reuse_unchanged(v, plan.get("previous", {}).get(i))
         verdict = str(v.get("verdict", "")).upper()
         ev = [e for e in v.get("evidence", []) if isinstance(e, dict)] if isinstance(v.get("evidence"), list) else []
         checked = []
@@ -826,7 +829,8 @@ def cmd_score(pack: str, root: Path):
                          f"{totals['NOT_APPLICABLE']} not applicable — of {len(rows)} requirements in the profile"
                          + (f" ({xw['inferred']} inferred from equivalent requirements, {xw['conflicts']} conflicts, "
                             f"{xw['from_findings']} failed by open findings)"
-                            if xw["inferred"] or xw["conflicts"] or xw["from_findings"] else "")}
+                            if xw["inferred"] or xw["conflicts"] or xw["from_findings"] else "")
+                         + (f" ({len(plan['carried'])} carried over from the previous run)" if plan.get("carried") else "")}
     (out / f"std-{pack}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"{pack}: " + result["summary"])
 

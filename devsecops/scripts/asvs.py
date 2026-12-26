@@ -391,7 +391,7 @@ def cmd_plan(root: Path, batch: int = 14, incremental_run: bool = False):
                 for b in incremental.recheck_batches("asvs-recheck", previous, touched)]
     out.mkdir(parents=True, exist_ok=True)
     (out / "asvs-plan.json").write_text(json.dumps({"level": info["level"], "batches": batches, "fixed": fixed,
-                                                    "warnings": warnings, "carried": carry, "signatures": sigs,
+                                                    "warnings": warnings, "carried": carry, "previous": previous, "signatures": sigs,
                                                     "snapshot": snap}, indent=1), encoding="utf-8")
     if incremental_run:
         print(f"asvs incremental: {len(carry)} carried over · {len(previous)} to re-check")
@@ -402,6 +402,7 @@ def cmd_plan(root: Path, batch: int = 14, incremental_run: bool = False):
 
 
 def cmd_score(root: Path):
+    import incremental
     from findings import check_snippet_ev, npath, to_int, is_comment_only
     out = root / ".devsecops" / "out"
     plan = json.loads((out / "asvs-plan.json").read_text(encoding="utf-8"))
@@ -419,6 +420,8 @@ def cmd_score(root: Path):
                 raw[v["id"]] = (v, p.stem)
     for i, part in expected.items():
         v, src = raw.get(i, ({}, part))
+        if v:
+            v = incremental.reuse_unchanged(v, plan.get("previous", {}).get(i))
         verdict = str(v.get("verdict", "")).upper()
         ev = [e for e in v.get("evidence", []) if isinstance(e, dict)] if isinstance(v.get("evidence"), list) else []
         checked = []

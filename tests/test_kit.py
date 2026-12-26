@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -1052,6 +1053,7 @@ class IncrementalTests(unittest.TestCase):
         prof.write_text(text, encoding="utf-8")
         self.calls = []
         self.fail_agents = set()
+        self.answer_unchanged = False
 
     def fake_llm(self, pipe):
         def llm(name, agent, prompt, expect, **kw):
@@ -1072,6 +1074,11 @@ class IncrementalTests(unittest.TestCase):
                     ev = [{"file": "app/main.py", "line": 5, "snippet": self.SNIP}]
                     ids = [i for i in ("1.2.4", "2.2.1") if i in prompt.split("Write")[0]]
                     ids = ids or re.findall(r"(\d+\.\d+\.\d+) =", prompt)
+                    if self.answer_unchanged and "RE-CHECK" in prompt:
+                        expect.write_text(json.dumps({"verdicts": [{"id": i, "verdict": "UNCHANGED"} for i in ids]}),
+                                          encoding="utf-8")
+                        pipe.mark(name, "done")
+                        return True
                     data = {"verdicts": [{"id": i, "verdict": "FAIL" if i == "1.2.4" else "PASS", "evidence":
                                           ev if i == "1.2.4" else [{"file": "app/other.py", "line": 1,
                                                                     "snippet": "def ping():\n    return \"pong from the health endpoint\""}]} for i in ids]}
@@ -1134,6 +1141,41 @@ class IncrementalTests(unittest.TestCase):
         self.assertTrue(self.audit())  # deleted file: its finding is resolved, not carried for ever
         self.assertEqual([f for f in self.findings()["findings"] if f["status"] == "open"], [])
         self.assertEqual(len(self.findings()["resolved_since_last_run"]), 1)
+
+    def test_unchanged_answer_reuses_verdict_only_in_a_recheck(self):
+        self.assertTrue(self.audit())
+        (self.root / "app" / "mod2.py").write_text("def f2():\n    return 200\n", encoding="utf-8")
+        self.answer_unchanged = True
+        self.assertTrue(self.audit())
+        self.assertEqual(self.results()["2.2.1"]["verdict"], "PASS")
+        self.assertIn("re-checked, unchanged", self.results()["2.2.1"]["note"])
+        self.assertIn("incremental run", " ".join(self.findings()["meta"]["warnings"]))
+        import incremental
+        self.assertEqual(incremental.reuse_unchanged({"verdict": "UNCHANGED"}, None)["verdict"], "UNCHANGED")
+
+    def test_finished_state_without_baseline_is_audited_again(self):
+        self.assertTrue(self.audit(incremental=False))
+        state = json.loads((self.out / "state.json").read_text(encoding="utf-8"))
+        for k in ("mode", "identity", "snapshot"):  # as left by the previous version
+            state.pop(k)
+        (self.out / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        (self.out / "baseline.json").unlink()
+        self.assertTrue(self.audit())
+        self.assertIn("appsec-1", self.names())
+        self.assertIn("recon", self.names())
+
+    def test_large_change_after_full_run_and_repeated_runs_are_not_skipped(self):
+        self.assertTrue(self.audit(incremental=False))
+        for i in range(6):
+            (self.root / "app" / f"mod{i}.py").write_text(f"def g{i}():\n    return 1\n", encoding="utf-8")
+        self.assertTrue(self.audit())
+        self.assertIn("appsec-1", self.names())
+        for _ in range(2):  # nothing changed, but scanners must run again every time
+            before = json.loads((self.out / "state.json").read_text(encoding="utf-8"))["started"]
+            time.sleep(1.1)
+            self.assertTrue(self.audit())
+            self.assertEqual(self.names(), [])
+            self.assertNotEqual(json.loads((self.out / "state.json").read_text(encoding="utf-8"))["started"], before)
 
     def test_interrupted_incremental_run_resumes(self):
         self.assertTrue(self.audit())

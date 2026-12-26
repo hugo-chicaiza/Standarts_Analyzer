@@ -38,3 +38,5 @@ Rules: partial implementation is FAIL (note what is missing). A control in one m
  "findings": [ /* one finding per FAIL that has code evidence, per findings.schema.json, with "asvs": ["8.2.2"] */ ]}
 ```
 Every id in your batch needs exactly one verdict. Final message: one line — counts per verdict and the file path.
+
+**Re-check batches only** (the prompt says RE-CHECK and lists previous verdicts): answer `"verdict": "UNCHANGED"` with a short note and no evidence when the changed files do not alter the previous verdict. Never use UNCHANGED in any other batch.

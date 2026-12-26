@@ -16,7 +16,7 @@ from scan import EXAMPLE_PATH, list_files, load_config  # noqa: E402
 
 NOT_CODE = {".md", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".pdf", ".webp"}
 MAX_CHANGED_SHARE = 0.4  # beyond this an incremental run costs about the same and is less thorough
-RECHECK_BATCH = 30
+RECHECK_BATCH = 25
 
 
 def digest(*parts) -> str:
@@ -87,6 +87,14 @@ def save_cache(path: Path, results: dict, signatures: dict, current: dict):
     path.write_text(json.dumps({"snapshots": {sid: current}, "entries": entries}, ensure_ascii=False), encoding="utf-8")
 
 
+def reuse_unchanged(verdict: dict, previous: dict) -> dict:
+    """An UNCHANGED answer to a re-check means the earlier verdict and evidence; the engine re-verifies them."""
+    if str(verdict.get("verdict", "")).upper() != "UNCHANGED" or not previous:
+        return verdict  # outside a re-check, UNCHANGED stays an invalid verdict
+    note = str(verdict.get("note", ""))[:200]
+    return {**previous, "note": f"{previous.get('note', '')} (re-checked, unchanged: {note})"}
+
+
 def recheck_batches(prefix: str, previous: dict, touched: list) -> list:
     ids = list(previous)
     out = []
@@ -106,5 +114,7 @@ def recheck_hint(batch: dict) -> str:
     listed = ", ".join(files[:80]) + (f" and {len(files) - 80} more" if len(files) > 80 else "")
     return (" This is a RE-CHECK: these were already verified and only other code changed since. For each id decide "
             "whether the changed files alter the previous verdict (for example a new endpoint without the control). "
-            "Read the changed files that matter, not the whole repository; you still give full evidence. Previous "
-            "verdicts: " + "; ".join(f"{i} = {v}" for i, v in batch["previous"].items())[:4000] + f". Changed files: {listed}.")
+            "Read only the changed files that matter. If the previous verdict still holds, answer exactly "
+            '{"id": "<id>", "verdict": "UNCHANGED", "note": "<which changed files you checked>"} with no evidence; '
+            "otherwise give the new verdict with full evidence. Previous verdicts: "
+            + "; ".join(f"{i} = {v}" for i, v in batch["previous"].items()) + f". Changed files: {listed}.")

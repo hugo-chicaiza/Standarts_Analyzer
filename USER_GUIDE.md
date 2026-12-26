@@ -517,7 +517,7 @@ archivo, así que incluye cambios sin commit.
 | Platform | Solo si cambió CI, infraestructura, configuración o dependencias |
 | Recon | Se reutiliza `inventory.md` |
 | Requisito ASVS o de pack: nada relevante cambió, o es un FAIL cuyo código sigue igual | Se reutiliza **sin IA** (`source: carried`) |
-| Requisito: cambió otro código de producción | Re-revisión corta, en lotes de 30 |
+| Requisito: cambió otro código de producción | Re-revisión corta, en lotes de 25: el agente responde `UNCHANGED` o da un veredicto nuevo |
 | Requisito: cambió su evidencia, su texto, el perfil, `PROJECT_CONTEXT` o el agente | Verificación completa |
 
 - Sin cambios, no lanza ningún agente. Si cambió más del 40 % de los archivos, hace una corrida completa.

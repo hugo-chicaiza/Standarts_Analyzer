@@ -88,7 +88,7 @@ def main():
             out.append(("|".join(sorted(loose)), loose))
         return out
 
-    prod = [f for f in info if listed or not info[f]["test"]]
+    prod = [f for f in info if not info[f]["test"]]
     tests = [f for f in info if info[f]["test"]]
     leaves = split("", prod)
     # pack small neighbouring leaves (sorted by path = locality) into shards up to max_loc

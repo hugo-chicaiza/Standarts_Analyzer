@@ -582,6 +582,10 @@ def cmd_finalize(root: Path):
     ids = jload(P["hist"] / "ids.json", {}) or {}
     warnings = list(scan.get("warnings", [])) + list(draft.get("warnings", []))
 
+    if (jload(P["out"] / "state.json", {}) or {}).get("mode") == "incremental" and scope != "full":
+        since = s((jload(P["out"] / "baseline.json", {}) or {}).get("date"), 40)
+        warnings.append(f"incremental run: only changes since {since} were reviewed; run a full assessment before a release")
+
     decisions, bad_decisions = {}, []
     for d in jload(P["decisions"], []) or []:
         why = valid_decision(d)
